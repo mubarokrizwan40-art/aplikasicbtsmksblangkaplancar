@@ -72,7 +72,7 @@ const DashboardView = ({ currentUser }) => {
 
     if (activeTab === 'soal' || activeTab === 'ruangan') {
       const { data: dPaket } = await supabase.from('paket_ujian').select('*, mata_pelajaran(nama_mapel)').order('id', { ascending: false });
-      const { data: dSoal, error: errSoal } = await supabase.from('soal').select('id, paket_id, teks_pertanyaan, gambar_url, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci_jawaban, bobot_nilai, status').order('id', { ascending: false });
+      const { data: dSoal, error: errSoal } = await supabase.from('soal').select('id, paket_id, teks_pertanyaan, gambar_url, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci_jawaban, bobot_nilai, status').order('id', { ascending: false });.limit(10000);
       if (errSoal) alert("Penyebab Soal Kosong: " + errSoal.message);
       if (dPaket) setDaftarPaket(dPaket);
       if (dSoal) setDaftarSoal(dSoal);
