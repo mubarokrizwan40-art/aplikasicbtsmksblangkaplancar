@@ -24,16 +24,17 @@ const DashboardView = ({ currentUser }) => {
   const [rekapNilai, setRekapNilai] = useState([]);
   const [analisisSoal, setAnalisisSoal] = useState([]);
   
-  // STATE MONITORING BARU
+  // STATE MONITORING
   const [logPelanggaran, setLogPelanggaran] = useState([]);
   const [aktivitasSiswa, setAktivitasSiswa] = useState([]);
   
   const [loading, setLoading] = useState(true);
   const [isUploading, setIsUploading] = useState(false);
 
-  // --- VIEW STATE UNTUK BANK SOAL ---
+  // --- VIEW & SELEKSI MASSAL UNTUK BANK SOAL ---
   const [viewPaket, setViewPaket] = useState('list');
   const [selectedPaket, setSelectedPaket] = useState(null);
+  const [selectedSoalIds, setSelectedSoalIds] = useState([]);
 
   // --- STATE FORM ---
   const [formRuangan, setFormRuangan] = useState({ nama: '' });
@@ -50,7 +51,10 @@ const DashboardView = ({ currentUser }) => {
   const [filterMapelNilai, setFilterMapelNilai] = useState('');
   const [filterKelasSiswa, setFilterKelasSiswa] = useState('');
 
-  useEffect(() => { fetchData(true); }, [activeTab]);
+  useEffect(() => {
+    setSelectedSoalIds([]);
+    fetchData(true);
+  }, [activeTab]);
 
   const fetchData = async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -72,7 +76,11 @@ const DashboardView = ({ currentUser }) => {
 
     if (activeTab === 'soal' || activeTab === 'ruangan') {
       const { data: dPaket } = await supabase.from('paket_ujian').select('*, mata_pelajaran(nama_mapel)').order('id', { ascending: false });
-      const { data: dSoal, error: errSoal } = await supabase.from('soal').select('id, paket_id, teks_pertanyaan, gambar_url, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci_jawaban, bobot_nilai, status').order('id', { ascending: false });.limit(10000);
+      const { data: dSoal, error: errSoal } = await supabase
+        .from('soal')
+        .select('id, paket_id, teks_pertanyaan, gambar_url, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci_jawaban, bobot_nilai, status')
+        .order('id', { ascending: false })
+        .limit(10000);
       if (errSoal) alert("Penyebab Soal Kosong: " + errSoal.message);
       if (dPaket) setDaftarPaket(dPaket);
       if (dSoal) setDaftarSoal(dSoal);
@@ -125,6 +133,39 @@ const DashboardView = ({ currentUser }) => {
     if (showLoading) setLoading(false);
   };
 
+  // --- FUNGSI PILIH & HAPUS SOAL MASSAL ---
+  const soalPaketIni = selectedPaket ? daftarSoal.filter(s => s.paket_id === selectedPaket.id) : [];
+
+  const togglePilihSoal = (soalId) => {
+    setSelectedSoalIds(prev =>
+      prev.includes(soalId) ? prev.filter(id => id !== soalId) : [...prev, soalId]
+    );
+  };
+
+  const togglePilihSemuaSoal = () => {
+    if (soalPaketIni.length > 0 && selectedSoalIds.length === soalPaketIni.length) {
+      setSelectedSoalIds([]);
+    } else {
+      setSelectedSoalIds(soalPaketIni.map(s => s.id));
+    }
+  };
+
+  const handleHapusSoalTerpilih = async () => {
+    if (selectedSoalIds.length === 0) return;
+    if (!window.confirm(`Yakin ingin menghapus ${selectedSoalIds.length} soal yang dipilih secara permanen?`)) return;
+
+    const { error } = await supabase.from('soal').delete().in('id', selectedSoalIds);
+    if (error) {
+      alert("Gagal menghapus soal terpilih: " + error.message);
+    } else {
+      if (editingSoalId && selectedSoalIds.includes(editingSoalId)) {
+        handleBatalEdit();
+      }
+      setSelectedSoalIds([]);
+      fetchData(true);
+    }
+  };
+
   // --- FUNGSI DOWNLOAD TEMPLATE EXCEL SOAL ---
   const downloadTemplateSoal = () => {
     const templateData = [
@@ -151,14 +192,14 @@ const DashboardView = ({ currentUser }) => {
     ];
     const ws = XLSX.utils.json_to_sheet(templateData);
     ws['!cols'] = [
-      { wch: 48 }, // Pertanyaan
-      { wch: 20 }, // A
-      { wch: 20 }, // B
-      { wch: 20 }, // C
-      { wch: 20 }, // D
-      { wch: 20 }, // E
-      { wch: 10 }, // Kunci
-      { wch: 10 }  // Bobot
+      { wch: 48 },
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 20 },
+      { wch: 10 },
+      { wch: 10 }
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template Soal");
@@ -198,13 +239,59 @@ const DashboardView = ({ currentUser }) => {
 
   const handleTambahRuangan = async (e) => {
     e.preventDefault();
-    await supabase.from('ruangan').insert([{ nama_ruangan: formRuangan.nama }]);
-    setFormRuangan({ nama: '' }); fetchData(true);
+    const { data: ruangBaru, error: errRuang } = await supabase
+      .from('ruangan')
+      .insert([{ nama_ruangan: formRuangan.nama }])
+      .select()
+      .single();
+
+    if (errRuang) {
+      alert("Gagal menambah ruangan: " + errRuang.message);
+      return;
+    }
+
+    if (ruangBaru) {
+      const tokenAwal = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const { error: errSesi } = await supabase.from('sesi_ujian').insert([{
+        ruangan_id: ruangBaru.id,
+        token_ujian: tokenAwal,
+        status: 'belum_mulai',
+        durasi_menit: 90
+      }]);
+      if (errSesi) alert("Ruangan dibuat, namun gagal membuat sesi awal: " + errSesi.message);
+    }
+
+    setFormRuangan({ nama: '' });
+    fetchData(true);
   };
 
   const assignAtributSesi = async (ruanganId, sesiId, field, value) => {
-    if (!sesiId) await supabase.from('sesi_ujian').insert({ ruangan_id: ruanganId, [field]: value, status: 'belum_mulai', durasi_menit: 90 });
-    else await supabase.from('sesi_ujian').update({ [field]: value }).eq('id', sesiId);
+    const nilaiBersih = value === '' ? null : value;
+
+    if (!sesiId) {
+      const tokenFallback = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const { error } = await supabase.from('sesi_ujian').insert([{
+        ruangan_id: ruanganId,
+        token_ujian: tokenFallback,
+        [field]: nilaiBersih,
+        status: 'belum_mulai',
+        durasi_menit: 90
+      }]);
+      if (error) {
+        alert("Gagal menyimpan pengaturan ruangan: " + error.message);
+        return;
+      }
+    } else {
+      const { error } = await supabase
+        .from('sesi_ujian')
+        .update({ [field]: nilaiBersih })
+        .eq('id', sesiId);
+      if (error) {
+        alert("Gagal memperbarui pengaturan ruangan: " + error.message);
+        return;
+      }
+    }
+
     fetchData(false);
   };
 
@@ -223,8 +310,30 @@ const DashboardView = ({ currentUser }) => {
 
   const hapusData = async (tabel, id) => {
     if (!window.confirm("Yakin hapus data ini?")) return;
-    const {error} = await supabase.from(tabel).delete().eq('id', id);
-    if(error) alert(error.message); else fetchData(true);
+
+    if (tabel === 'ruangan') {
+      const { data: daftarSesi } = await supabase
+        .from('sesi_ujian')
+        .select('id')
+        .eq('ruangan_id', id);
+
+      if (daftarSesi && daftarSesi.length > 0) {
+        const sesiIds = daftarSesi.map(s => s.id);
+        await supabase.from('log_pelanggaran').delete().in('sesi_ujian_id', sesiIds);
+        await supabase.from('aktivitas_ujian').delete().in('sesi_ujian_id', sesiIds);
+        await supabase.from('jawaban_siswa').update({ sesi_ujian_id: null }).in('sesi_ujian_id', sesiIds);
+        await supabase.from('sesi_ujian').delete().in('id', sesiIds);
+      }
+    }
+
+    const { error } = await supabase.from(tabel).delete().eq('id', id);
+    if (error) alert(error.message);
+    else {
+      if (tabel === 'soal') {
+        setSelectedSoalIds(prev => prev.filter(item => item !== id));
+      }
+      fetchData(true);
+    }
   };
 
   const tambahUser = async (e) => { e.preventDefault(); await supabase.from('users').insert([{ nisn_nip: formUser.nisn, nama_lengkap: formUser.nama, password_text: formUser.nisn, role: formUser.role }]); setFormUser({ nisn: '', nama: '', role: 'guru' }); fetchData(true); };
@@ -349,7 +458,7 @@ const DashboardView = ({ currentUser }) => {
                 <p className="text-[10px] font-bold text-gray-400 mt-4 mb-1 px-4">DATA AKADEMIK</p>
                 <button onClick={() => setActiveTab('siswa')} className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold transition ${activeTab === 'siswa' ? 'bg-sky-50 text-sky-700' : 'text-gray-600 hover:bg-gray-100'}`}><Users size={18} /> Data Siswa</button>
                 <button onClick={() => setActiveTab('mapel')} className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold transition ${activeTab === 'mapel' ? 'bg-sky-50 text-sky-700' : 'text-gray-600 hover:bg-gray-100'}`}><Book size={18} /> Mata Pelajaran</button>
-                <button onClick={() => {setActiveTab('soal'); setViewPaket('list');}} className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold transition ${activeTab === 'soal' ? 'bg-sky-50 text-sky-700' : 'text-gray-600 hover:bg-gray-100'}`}><BookOpen size={18} /> Bank Soal</button>
+                <button onClick={() => {setActiveTab('soal'); setViewPaket('list'); setSelectedSoalIds([]);}} className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold transition ${activeTab === 'soal' ? 'bg-sky-50 text-sky-700' : 'text-gray-600 hover:bg-gray-100'}`}><BookOpen size={18} /> Bank Soal</button>
                 <button onClick={() => setActiveTab('analisis')} className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold transition ${activeTab === 'analisis' ? 'bg-sky-50 text-sky-700' : 'text-gray-600 hover:bg-gray-100'}`}><BarChart size={18} /> Analisis Soal</button>
               </>
             )}
@@ -592,7 +701,7 @@ const DashboardView = ({ currentUser }) => {
                                   <td className="p-4 font-bold text-gray-800">{paket.mata_pelajaran?.nama_mapel}</td>
                                   <td className="p-4 font-medium text-gray-600">{paket.kelas_jurusan}</td>
                                   <td className="p-4 text-center">
-                                    <button onClick={() => { setSelectedPaket(paket); setViewPaket('detail'); }} className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-1.5 rounded-full font-bold shadow-sm transition">Buat Soal ({jumlahSoal})</button>
+                                    <button onClick={() => { setSelectedPaket(paket); setSelectedSoalIds([]); setViewPaket('detail'); }} className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-1.5 rounded-full font-bold shadow-sm transition">Buat Soal ({jumlahSoal})</button>
                                   </td>
                                   <td className="p-4 text-center">
                                     <button onClick={() => toggleStatusPaket(paket.id, paket.status_ujian)} className={`px-3 py-1 text-xs font-bold rounded ${paket.status_ujian === 'Aktif' ? 'bg-emerald-100 text-emerald-700' : 'bg-yellow-100 text-yellow-700'}`}>{paket.status_ujian}</button>
@@ -614,13 +723,13 @@ const DashboardView = ({ currentUser }) => {
                     <div className="space-y-6">
                       <div className="bg-gray-800 p-6 rounded-xl shadow-lg text-white flex justify-between items-center">
                         <div>
-                          <button onClick={() => setViewPaket('list')} className="text-gray-300 hover:text-white flex items-center text-sm font-bold mb-2 transition"><ArrowLeft size={16} className="mr-1"/> Kembali ke Daftar Ujian</button>
+                          <button onClick={() => { setViewPaket('list'); setSelectedSoalIds([]); }} className="text-gray-300 hover:text-white flex items-center text-sm font-bold mb-2 transition"><ArrowLeft size={16} className="mr-1"/> Kembali ke Daftar Ujian</button>
                           <h2 className="text-2xl font-black">{selectedPaket.mata_pelajaran?.nama_mapel}</h2>
                           <p className="text-gray-300 font-medium tracking-wide">Kelas/Jurusan: {selectedPaket.kelas_jurusan}</p>
                         </div>
                         <div className="bg-gray-700 px-5 py-3 rounded-lg text-center">
                            <p className="text-xs text-gray-400 font-bold mb-1">TOTAL SOAL</p>
-                           <p className="text-3xl font-black text-emerald-400">{daftarSoal.filter(s => s.paket_id == selectedPaket.id).length}</p>
+                           <p className="text-3xl font-black text-emerald-400">{soalPaketIni.length}</p>
                         </div>
                       </div>
 
@@ -691,58 +800,122 @@ const DashboardView = ({ currentUser }) => {
                             <label className={`block w-full ${isUploading ? 'bg-gray-400' : 'bg-emerald-600 hover:bg-emerald-700'} text-white font-bold py-2.5 rounded text-sm cursor-pointer transition shadow-sm`}>
                               {isUploading ? "Loading..." : "Pilih File Excel"}
                               <input type="file" accept=".xlsx, .xls, .csv" className="hidden" disabled={isUploading} 
-                                onChange={(e) => uploadExcel(e, 'soal', row => ({
-                                    paket_id: selectedPaket.id,
-                                    mapel_id: selectedPaket.mapel_id,
-                                    teks_pertanyaan: String(row.teks_pertanyaan || row.Pertanyaan || row.pertanyaan || ''),
-                                    opsi_a: String(row.opsi_a || row.A || row.a || ''),
-                                    opsi_b: String(row.opsi_b || row.B || row.b || ''),
-                                    opsi_c: String(row.opsi_c || row.C || row.c || ''),
-                                    opsi_d: String(row.opsi_d || row.D || row.d || ''),
-                                    opsi_e: String(row.opsi_e || row.E || row.e || ''),
-                                    kunci_jawaban: String(row.Kunci || row.kunci || 'A').toUpperCase().trim(),
-                                    bobot_nilai: Number(row.Bobot || row.bobot || 10),
-                                    status: 'publish'
-                                }))} 
+                                onChange={(e) => uploadExcel(e, 'soal', row => {
+                                    const pertanyaan = String(row.teks_pertanyaan || row.Pertanyaan || row.pertanyaan || row.PERTANYAAN || '').trim();
+                                    if (!pertanyaan) return null;
+
+                                    const rawKunci = String(row.Kunci || row.kunci || row.KUNCI || row.kunci_jawaban || 'A').toUpperCase().trim();
+                                    const kunciBersih = rawKunci.replace(/[^A-E]/g, '').charAt(0) || 'A';
+
+                                    return {
+                                      paket_id: selectedPaket.id,
+                                      mapel_id: selectedPaket.mapel_id,
+                                      teks_pertanyaan: pertanyaan,
+                                      opsi_a: String(row.opsi_a || row.A || row.a || ''),
+                                      opsi_b: String(row.opsi_b || row.B || row.b || ''),
+                                      opsi_c: String(row.opsi_c || row.C || row.c || ''),
+                                      opsi_d: String(row.opsi_d || row.D || row.d || ''),
+                                      opsi_e: String(row.opsi_e || row.E || row.e || ''),
+                                      kunci_jawaban: kunciBersih,
+                                      bobot_nilai: Number(row.Bobot || row.bobot || row.BOBOT || 10),
+                                      status: 'publish'
+                                    };
+                                })} 
                               />
                             </label>
                           </div>
                         </div>
 
                         <div className="xl:col-span-2 space-y-4">
-                          {daftarSoal.filter(s => s.paket_id === selectedPaket.id).map((soal, i) => (
-                            <div key={soal.id} className={`bg-white p-5 rounded-lg shadow-sm border-l-4 flex justify-between items-start ${soal.status === 'publish' ? 'border-emerald-500' : 'border-gray-400 opacity-75'}`}>
-                              <div className="flex-1 pr-4">
-                                <div className="flex items-center gap-2 mb-2">
-                                  <span className={`text-[10px] px-2 py-0.5 rounded font-black text-white tracking-widest ${soal.status === 'publish' ? 'bg-emerald-500' : 'bg-gray-500'}`}>{soal.status?.toUpperCase()}</span>
-                                  <span className="text-xs font-bold text-gray-400">Soal #{i + 1}</span>
+                          {/* BILAH AKSI PILIH & HAPUS MASSAL */}
+                          {soalPaketIni.length > 0 && (
+                            <div className="bg-white p-3.5 rounded-lg shadow-sm border border-gray-200 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10">
+                              <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={soalPaketIni.length > 0 && selectedSoalIds.length === soalPaketIni.length}
+                                  onChange={togglePilihSemuaSoal}
+                                  className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
+                                />
+                                <span className="text-sm font-bold text-gray-700">
+                                  Pilih Semua Soal ({soalPaketIni.length})
+                                </span>
+                              </label>
+
+                              {selectedSoalIds.length > 0 && (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-full">
+                                    {selectedSoalIds.length} dipilih
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedSoalIds([])}
+                                    className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-xs font-bold transition"
+                                  >
+                                    Batal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleHapusSoalTerpilih}
+                                    className="bg-red-600 hover:bg-red-700 text-white px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                                  >
+                                    <Trash2 size={14} /> Hapus Terpilih ({selectedSoalIds.length})
+                                  </button>
                                 </div>
-                                <p className="font-bold text-gray-800 text-sm mb-3 whitespace-pre-line">{soal.teks_pertanyaan}</p>
-                                {soal.gambar_url && <img src={soal.gambar_url} alt="Img" className="max-h-40 mb-4 border rounded-lg p-1 bg-gray-50" />}
-                                <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm text-gray-600">
-                                  <span className={soal.kunci_jawaban === 'A' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>A. {soal.opsi_a}</span>
-                                  <span className={soal.kunci_jawaban === 'B' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>B. {soal.opsi_b}</span>
-                                  <span className={soal.kunci_jawaban === 'C' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>C. {soal.opsi_c}</span>
-                                  <span className={soal.kunci_jawaban === 'D' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>D. {soal.opsi_d}</span>
-                                  
-                                  {soal.opsi_e && (
-                                    <span className={soal.kunci_jawaban === 'E' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded col-span-2' : 'px-2 col-span-2'}>E. {soal.opsi_e}</span>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="flex flex-col gap-2">
-                                <button 
-                                  onClick={() => handleEditSoal(soal)} 
-                                  className="bg-yellow-50 text-yellow-700 border border-yellow-200 px-3 py-1.5 rounded text-xs font-bold flex items-center justify-center hover:bg-yellow-100 transition shadow-sm"
-                                >
-                                  <Edit size={14} className="mr-1" /> Edit
-                                </button>
-                                <button onClick={async () => { await supabase.from('soal').update({status: soal.status === 'publish' ? 'draft' : 'publish'}).eq('id', soal.id); fetchData(true); }} className="bg-white border text-gray-700 px-3 py-1.5 rounded text-xs font-bold hover:bg-gray-50 transition shadow-sm">Jadikan {soal.status === 'publish' ? 'Draft' : 'Publish'}</button>
-                                <button onClick={() => hapusData('soal', soal.id)} className="bg-red-50 text-red-600 px-3 py-1.5 rounded text-xs font-bold flex items-center justify-center hover:bg-red-100 transition"><Trash2 size={14} className="mr-1"/> Hapus</button>
-                              </div>
+                              )}
                             </div>
-                          ))}
-                          {daftarSoal.filter(s => s.paket_id === selectedPaket.id).length === 0 && <div className="bg-yellow-50 p-10 text-center rounded-xl border border-yellow-200"><p className="font-bold text-yellow-800">Paket ini belum memiliki soal.</p></div>}
+                          )}
+
+                          {soalPaketIni.map((soal, i) => {
+                            const isChecked = selectedSoalIds.includes(soal.id);
+                            return (
+                              <div
+                                key={soal.id}
+                                className={`bg-white p-5 rounded-lg shadow-sm border-l-4 flex items-start gap-3 transition ${
+                                  soal.status === 'publish' ? 'border-emerald-500' : 'border-gray-400 opacity-80'
+                                } ${isChecked ? 'ring-2 ring-blue-500 bg-blue-50/20' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => togglePilihSoal(soal.id)}
+                                  className="w-4 h-4 mt-1 accent-blue-600 rounded cursor-pointer shrink-0"
+                                  title="Pilih soal ini"
+                                />
+
+                                <div className="flex-1 pr-3 min-w-0">
+                                  <div className="flex items-center gap-2 mb-2">
+                                    <span className={`text-[10px] px-2 py-0.5 rounded font-black text-white tracking-widest ${soal.status === 'publish' ? 'bg-emerald-500' : 'bg-gray-500'}`}>{soal.status?.toUpperCase()}</span>
+                                    <span className="text-xs font-bold text-gray-400">Soal #{i + 1}</span>
+                                  </div>
+                                  <p className="font-bold text-gray-800 text-sm mb-3 whitespace-pre-line">{soal.teks_pertanyaan}</p>
+                                  {soal.gambar_url && <img src={soal.gambar_url} alt="Img" className="max-h-40 mb-4 border rounded-lg p-1 bg-gray-50" />}
+                                  <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm text-gray-600">
+                                    <span className={soal.kunci_jawaban === 'A' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>A. {soal.opsi_a}</span>
+                                    <span className={soal.kunci_jawaban === 'B' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>B. {soal.opsi_b}</span>
+                                    <span className={soal.kunci_jawaban === 'C' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>C. {soal.opsi_c}</span>
+                                    <span className={soal.kunci_jawaban === 'D' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded' : 'px-2'}>D. {soal.opsi_d}</span>
+                                    
+                                    {soal.opsi_e && (
+                                      <span className={soal.kunci_jawaban === 'E' ? 'font-bold text-emerald-600 bg-emerald-50 px-2 rounded col-span-2' : 'px-2 col-span-2'}>E. {soal.opsi_e}</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-col gap-2 shrink-0">
+                                  <button 
+                                    onClick={() => handleEditSoal(soal)} 
+                                    className="bg-yellow-50 text-yellow-700 border border-yellow-200 px-3 py-1.5 rounded text-xs font-bold flex items-center justify-center hover:bg-yellow-100 transition shadow-sm"
+                                  >
+                                    <Edit size={14} className="mr-1" /> Edit
+                                  </button>
+                                  <button onClick={async () => { await supabase.from('soal').update({status: soal.status === 'publish' ? 'draft' : 'publish'}).eq('id', soal.id); fetchData(true); }} className="bg-white border text-gray-700 px-3 py-1.5 rounded text-xs font-bold hover:bg-gray-50 transition shadow-sm">Jadikan {soal.status === 'publish' ? 'Draft' : 'Publish'}</button>
+                                  <button onClick={() => hapusData('soal', soal.id)} className="bg-red-50 text-red-600 px-3 py-1.5 rounded text-xs font-bold flex items-center justify-center hover:bg-red-100 transition"><Trash2 size={14} className="mr-1"/> Hapus</button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {soalPaketIni.length === 0 && <div className="bg-yellow-50 p-10 text-center rounded-xl border border-yellow-200"><p className="font-bold text-yellow-800">Paket ini belum memiliki soal.</p></div>}
                         </div>
                       </div>
                     </div>
@@ -805,7 +978,7 @@ const DashboardView = ({ currentUser }) => {
                 </div>
               )}
 
-              {/* TAB BARU: LIVE MONITORING 2.0 (AKTIVITAS & PELANGGARAN) */}
+              {/* LIVE MONITORING */}
               {activeTab === 'monitoring' && (
                 <div className="space-y-6">
                   
