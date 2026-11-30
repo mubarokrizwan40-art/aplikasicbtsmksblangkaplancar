@@ -70,7 +70,7 @@ const DashboardView = ({ currentUser }) => {
     if (dMapel) setDaftarMapel(dMapel);
 
     if (activeTab === 'siswa' || activeTab === 'soal') {
-      const { data } = await supabase.from('users').select('*').eq('role', 'siswa');
+      const { data } = await supabase.from('users').select('*').eq('role', 'siswa').limit(5000);
       if (data) setDaftarSiswa(data);
     }
 
@@ -87,7 +87,7 @@ const DashboardView = ({ currentUser }) => {
     }
 
     if (activeTab === 'nilai') {
-      const { data } = await supabase.from('jawaban_siswa').select(`id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`);
+      const { data } = await supabase.from('jawaban_siswa').select(`id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`).limit(50000);
       if (data) {
         const grupSiswa = {};
         data.forEach(item => {
@@ -95,15 +95,15 @@ const DashboardView = ({ currentUser }) => {
           const mapelNama = item.soal.mata_pelajaran?.nama_mapel || 'Tanpa Mapel';
           const key = `${item.users.nisn_nip}_${item.soal.mapel_id}`;
           if (!grupSiswa[key]) grupSiswa[key] = { siswa_id: item.users.id, nisn: item.users.nisn_nip, nama: item.users.nama_lengkap, kelas: item.users.kelas, mapel: mapelNama, nilai: 0 };
-          if (item.jawaban_dipilih === item.soal.kunci_jawaban) grupSiswa[key].nilai += item.soal.bobot_nilai;
+          if (item.jawaban_dipilih === item.soal.kunci_jawaban) grupSiswa[key].nilai += Number(item.soal.bobot_nilai || 0);
         });
         setRekapNilai(Object.values(grupSiswa));
       }
     }
 
     if (activeTab === 'analisis') {
-      const { data: dSoal } = await supabase.from('soal').select('id, teks_pertanyaan, kunci_jawaban, mata_pelajaran(nama_mapel)');
-      const { data: dJawab } = await supabase.from('jawaban_siswa').select('soal_id, jawaban_dipilih');
+      const { data: dSoal } = await supabase.from('soal').select('id, teks_pertanyaan, kunci_jawaban, mata_pelajaran(nama_mapel)').limit(10000);
+      const { data: dJawab } = await supabase.from('jawaban_siswa').select('soal_id, jawaban_dipilih').limit(50000);
       if (dSoal && dJawab) {
         const stats = dSoal.map(s => {
           const answers = dJawab.filter(j => j.soal_id === s.id);
@@ -116,8 +116,17 @@ const DashboardView = ({ currentUser }) => {
     }
 
     if (activeTab === 'monitoring') {
-      let queryLog = supabase.from('log_pelanggaran').select(`id, waktu, keterangan, users (nama_lengkap, kelas), sesi_ujian (pengawas_id, ruangan(nama_ruangan))`).order('waktu', { ascending: false });
-      let queryAkt = supabase.from('aktivitas_ujian').select(`id, status, waktu_mulai, users (nama_lengkap, kelas), sesi_ujian (pengawas_id, ruangan(nama_ruangan))`).order('waktu_mulai', { ascending: false });
+      let queryLog = supabase
+        .from('log_pelanggaran')
+        .select(`id, waktu, keterangan, users (nama_lengkap, kelas), sesi_ujian (pengawas_id, ruangan(nama_ruangan), paket_ujian(mata_pelajaran(nama_mapel)))`)
+        .order('waktu', { ascending: false })
+        .limit(2000);
+
+      let queryAkt = supabase
+        .from('aktivitas_ujian')
+        .select(`id, status, waktu_mulai, users (nama_lengkap, kelas), sesi_ujian (pengawas_id, ruangan(nama_ruangan), paket_ujian(mata_pelajaran(nama_mapel)))`)
+        .order('waktu_mulai', { ascending: false })
+        .limit(2000);
       
       if (!isAdmin) {
          queryLog = queryLog.eq('sesi_ujian.pengawas_id', currentUser.id);
@@ -336,8 +345,8 @@ const DashboardView = ({ currentUser }) => {
     }
   };
 
-  const tambahUser = async (e) => { e.preventDefault(); await supabase.from('users').insert([{ nisn_nip: formUser.nisn, nama_lengkap: formUser.nama, password_text: formUser.nisn, role: formUser.role }]); setFormUser({ nisn: '', nama: '', role: 'guru' }); fetchData(true); };
-  const handleTambahSiswa = async (e) => { e.preventDefault(); await supabase.from('users').insert([{ nisn_nip: formSiswa.nisn, nama_lengkap: formSiswa.nama, kelas: formSiswa.kelas, password_text: formSiswa.nisn, role: 'siswa' }]); setFormSiswa({ nisn: '', nama: '', kelas: '' }); fetchData(true); };
+  const tambahUser = async (e) => { e.preventDefault(); await supabase.from('users').insert([{ nisn_nip: formUser.nisn.trim(), nama_lengkap: formUser.nama, password_text: formUser.nisn.trim(), role: formUser.role }]); setFormUser({ nisn: '', nama: '', role: 'guru' }); fetchData(true); };
+  const handleTambahSiswa = async (e) => { e.preventDefault(); await supabase.from('users').insert([{ nisn_nip: formSiswa.nisn.trim(), nama_lengkap: formSiswa.nama, kelas: formSiswa.kelas, password_text: formSiswa.nisn.trim(), role: 'siswa' }]); setFormSiswa({ nisn: '', nama: '', kelas: '' }); fetchData(true); };
   const handleTambahMapel = async (e) => { e.preventDefault(); await supabase.from('mata_pelajaran').insert([{ nama_mapel: formMapel.nama }]); setFormMapel({ nama: '' }); fetchData(true); };
 
   const handleTambahPaket = async (e) => {
@@ -392,7 +401,7 @@ const DashboardView = ({ currentUser }) => {
           opsi_d: formSoal.d,
           opsi_e: formSoal.e,
           kunci_jawaban: formSoal.kunci,
-          bobot_nilai: parseInt(formSoal.bobot),
+          bobot_nilai: parseFloat(formSoal.bobot),
           status: formSoal.status
         };
         if (finalGambarUrl) updatePayload.gambar_url = finalGambarUrl;
@@ -411,7 +420,7 @@ const DashboardView = ({ currentUser }) => {
           opsi_d: formSoal.d, 
           opsi_e: formSoal.e, 
           kunci_jawaban: formSoal.kunci, 
-          bobot_nilai: parseInt(formSoal.bobot), 
+          bobot_nilai: parseFloat(formSoal.bobot), 
           gambar_url: finalGambarUrl, 
           status: formSoal.status 
         }]);
@@ -426,7 +435,14 @@ const DashboardView = ({ currentUser }) => {
 
   const exportToExcel = (dataFiltered) => {
     if (dataFiltered.length === 0) { alert("Tidak ada data untuk diekspor!"); return; }
-    const dataUntukExcel = dataFiltered.map((item, index) => ({ 'No': index + 1, 'NISN': item.nisn, 'Nama Siswa': item.nama, 'Kelas': item.kelas, 'Mata Pelajaran': item.mapel, 'Nilai Akhir': item.nilai }));
+    const dataUntukExcel = dataFiltered.map((item, index) => ({
+      'No': index + 1,
+      'NISN': item.nisn,
+      'Nama Siswa': item.nama,
+      'Kelas': item.kelas,
+      'Mata Pelajaran': item.mapel,
+      'Nilai Akhir': Math.round(item.nilai * 100) / 100
+    }));
     const ws = XLSX.utils.json_to_sheet(dataUntukExcel);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Rekap Nilai");
@@ -567,7 +583,7 @@ const DashboardView = ({ currentUser }) => {
                       <h3 className="font-bold text-lg text-blue-900 mb-2">Import Massal Siswa</h3>
                       <label className={`w-full ${isUploading ? 'bg-gray-400' : 'bg-blue-600 hover:bg-blue-700'} text-white font-bold py-2.5 px-4 rounded cursor-pointer`}>
                         {isUploading ? "Mengimpor..." : "Upload Excel (NISN, Nama, Kelas)"}
-                        <input type="file" accept=".xlsx, .xls, .csv" className="hidden" disabled={isUploading} onChange={(e) => uploadExcel(e, 'users', row => row.NISN || row.nisn ? ({nisn_nip: String(row.NISN || row.nisn), nama_lengkap: String(row.Nama||row.nama||''), kelas: String(row.Kelas||row.kelas||''), password_text: String(row.NISN || row.nisn), role: 'siswa'}) : null)} />
+                        <input type="file" accept=".xlsx, .xls, .csv" className="hidden" disabled={isUploading} onChange={(e) => uploadExcel(e, 'users', row => row.NISN || row.nisn ? ({nisn_nip: String(row.NISN || row.nisn).trim(), nama_lengkap: String(row.Nama||row.nama||''), kelas: String(row.Kelas||row.kelas||''), password_text: String(row.NISN || row.nisn).trim(), role: 'siswa'}) : null)} />
                       </label>
                     </div>
                   </div>
@@ -766,7 +782,7 @@ const DashboardView = ({ currentUser }) => {
                                   <option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option><option value="E">E</option>
                                 </select>
                               </div>
-                              <div><label className="text-xs font-bold">Bobot</label><input required type="number" min="1" value={formSoal.bobot} onChange={e => setFormSoal({ ...formSoal, bobot: e.target.value })} className="w-full border p-2 rounded text-sm" /></div>
+                              <div><label className="text-xs font-bold">Bobot</label><input required type="number" step="any" min="0.1" value={formSoal.bobot} onChange={e => setFormSoal({ ...formSoal, bobot: e.target.value })} className="w-full border p-2 rounded text-sm" /></div>
                               <div><label className="text-xs font-bold">Status</label><select value={formSoal.status} onChange={e => setFormSoal({ ...formSoal, status: e.target.value })} className="w-full border p-2 rounded text-sm font-bold"><option value="draft">DRAFT</option><option value="publish">PUBLISH</option></select></div>
                             </div>
 
@@ -968,7 +984,7 @@ const DashboardView = ({ currentUser }) => {
                       <tbody className="divide-y divide-gray-200">
                         {rekapNilai.filter(item => (filterKelasNilai === '' || item.kelas === filterKelasNilai) && (filterMapelNilai === '' || item.mapel === filterMapelNilai)).map((s, idx) => (
                           <tr key={idx} className="hover:bg-gray-50 transition">
-                            <td className="p-4 font-mono text-gray-600">{s.nisn}</td><td className="p-4 font-bold">{s.nama}</td><td className="p-4 text-gray-600">{s.kelas}</td><td className="p-4"><span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs font-bold">{s.mapel}</span></td><td className="p-4 text-center"><span className="bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full font-bold">{s.nilai}</span></td>
+                            <td className="p-4 font-mono text-gray-600">{s.nisn}</td><td className="p-4 font-bold">{s.nama}</td><td className="p-4 text-gray-600">{s.kelas}</td><td className="p-4"><span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs font-bold">{s.mapel}</span></td><td className="p-4 text-center"><span className="bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full font-bold">{Math.round(s.nilai * 100) / 100}</span></td>
                             <td className="p-4 text-center"><button onClick={async () => { if(!window.confirm("RESET UJIAN? Semua jawaban dan nilai siswa ini akan dihapus permanen!")) return; await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id); await supabase.from('log_pelanggaran').delete().eq('siswa_id', s.siswa_id); await supabase.from('aktivitas_ujian').delete().eq('siswa_id', s.siswa_id); alert("Ujian direset."); fetchData(true); }} className="bg-red-100 text-red-700 px-3 py-1 rounded font-bold text-xs flex items-center justify-center mx-auto hover:bg-red-200"><RefreshCcw size={12} className="mr-1"/> Reset Ujian</button></td>
                           </tr>
                         ))}
@@ -994,14 +1010,17 @@ const DashboardView = ({ currentUser }) => {
                     
                     <div className="overflow-x-auto border rounded-lg">
                       <table className="w-full text-left text-sm border-collapse">
-                        <thead><tr className="bg-blue-50 text-blue-800 border-b border-blue-100"><th className="p-4">Ruangan</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Waktu Mulai</th><th className="p-4">Status Saat Ini</th></tr></thead>
+                        <thead><tr className="bg-blue-50 text-blue-800 border-b border-blue-100"><th className="p-4">Ruangan / Mapel</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Waktu Mulai</th><th className="p-4">Status Saat Ini</th></tr></thead>
                         <tbody className="divide-y divide-gray-100">
                           {aktivitasSiswa.length === 0 ? (
                             <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada siswa yang memulai ujian.</td></tr>
                           ) : (
                             aktivitasSiswa.map((akt) => (
                               <tr key={akt.id} className="hover:bg-blue-50/30">
-                                <td className="p-4 font-bold text-gray-800">{akt.sesi_ujian?.ruangan?.nama_ruangan || '-'}</td>
+                                <td className="p-4">
+                                  <p className="font-bold text-gray-800">{akt.sesi_ujian?.ruangan?.nama_ruangan || '-'}</p>
+                                  <p className="text-xs text-blue-600 font-semibold">{akt.sesi_ujian?.paket_ujian?.mata_pelajaran?.nama_mapel || ''}</p>
+                                </td>
                                 <td className="p-4 font-bold">{akt.users?.nama_lengkap || '-'}</td>
                                 <td className="p-4">{akt.users?.kelas || '-'}</td>
                                 <td className="p-4 font-mono text-gray-500">{new Date(akt.waktu_mulai).toLocaleTimeString('id-ID')}</td>
@@ -1029,7 +1048,7 @@ const DashboardView = ({ currentUser }) => {
                     </div>
                     <div className="overflow-x-auto border rounded-lg">
                       <table className="w-full text-left text-sm border-collapse">
-                        <thead><tr className="bg-red-50 text-red-800 border-b border-red-100"><th className="p-4">Waktu Kejadian</th><th className="p-4">Ruangan</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Jenis Pelanggaran</th></tr></thead>
+                        <thead><tr className="bg-red-50 text-red-800 border-b border-red-100"><th className="p-4">Waktu Kejadian</th><th className="p-4">Ruangan / Mapel</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Jenis Pelanggaran</th></tr></thead>
                         <tbody className="divide-y divide-gray-100">
                           {logPelanggaran.length === 0 ? (
                             <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada catatan pelanggaran yang terdeteksi.</td></tr>
@@ -1037,7 +1056,10 @@ const DashboardView = ({ currentUser }) => {
                             logPelanggaran.map((log) => (
                               <tr key={log.id} className="hover:bg-red-50/30">
                                 <td className="p-4 font-mono text-gray-600">{new Date(log.waktu).toLocaleTimeString('id-ID')}</td>
-                                <td className="p-4 font-bold">{log.sesi_ujian?.ruangan?.nama_ruangan || '-'}</td>
+                                <td className="p-4">
+                                  <p className="font-bold">{log.sesi_ujian?.ruangan?.nama_ruangan || '-'}</p>
+                                  <p className="text-xs text-red-600 font-semibold">{log.sesi_ujian?.paket_ujian?.mata_pelajaran?.nama_mapel || ''}</p>
+                                </td>
                                 <td className="p-4 font-bold">{log.users?.nama_lengkap || '-'}</td>
                                 <td className="p-4">{log.users?.kelas || '-'}</td>
                                 <td className="p-4"><span className="bg-red-100 text-red-700 px-2 py-1 rounded font-bold text-xs">{log.keterangan}</span></td>
@@ -1079,7 +1101,8 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const [endTime, setEndTime] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
 
-  const examKey = `exam_recovery_${currentUser.id}_${currentSesi.id}`;
+  // Kunci penyimpanan dipisah per paket_id agar tidak bentrok antar mata pelajaran
+  const examKey = `exam_recovery_${currentUser.id}_${currentSesi.id}_${currentSesi.paket_id || 'default'}`;
 
   useEffect(() => {
     const handleVisibilityChange = async () => { 
@@ -1103,7 +1126,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
       }
 
       const savedData = JSON.parse(localStorage.getItem(examKey));
-      const { data } = await supabase.from('soal').select('*').eq('paket_id', currentSesi.paket_id);
+      const { data } = await supabase.from('soal').select('*').eq('paket_id', currentSesi.paket_id).limit(1000);
       
       if (data) {
         const publishedSoal = data.filter(s => s.status?.toLowerCase() === 'publish');
@@ -1124,10 +1147,16 @@ const StudentView = ({ currentUser, currentSesi }) => {
         }
       }
 
-      const savedEndTime = localStorage.getItem(`${examKey}_endTime`);
-      if (savedEndTime) {
-          setEndTime(parseInt(savedEndTime));
+      const rawSavedEndTime = localStorage.getItem(`${examKey}_endTime`);
+      if (rawSavedEndTime) {
+        const parsedEndTime = Number(rawSavedEndTime);
+        if (Number.isFinite(parsedEndTime) && parsedEndTime > Date.now()) {
+          setEndTime(parsedEndTime);
+          setTimeLeft(Math.max(1, Math.floor((parsedEndTime - Date.now()) / 1000)));
           setExamMulai(true);
+        } else {
+          localStorage.removeItem(`${examKey}_endTime`);
+        }
       }
       
       setLoading(false);
@@ -1142,20 +1171,29 @@ const StudentView = ({ currentUser, currentSesi }) => {
   }, [jawabanSiswa, raguRagu, soalList, isSelesai, examMulai]);
 
   useEffect(() => {
-    if (!endTime || isSelesai || !examMulai) return;
-    const interval = setInterval(() => {
-        const distance = endTime - Date.now();
-        if (distance <= 0) {
-            clearInterval(interval); setTimeLeft(0); handleKirimJawaban(true); 
-        } else {
-            setTimeLeft(Math.floor(distance / 1000));
-        }
-    }, 1000);
+    if (!Number.isFinite(endTime) || endTime <= 0 || isSelesai || !examMulai) return;
+
+    const updateCountdown = () => {
+      const distance = endTime - Date.now();
+      if (distance <= 0) {
+        clearInterval(interval);
+        setTimeLeft(0);
+        handleKirimJawaban(true);
+      } else {
+        setTimeLeft(Math.floor(distance / 1000));
+      }
+    };
+
+    updateCountdown();
+    const interval = setInterval(updateCountdown, 1000);
     return () => clearInterval(interval);
   }, [endTime, isSelesai, examMulai]);
 
   const formatTime = (seconds) => {
-    const h = Math.floor(seconds / 3600); const m = Math.floor((seconds % 3600) / 60); const s = seconds % 60;
+    const safeSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+    const h = Math.floor(safeSeconds / 3600);
+    const m = Math.floor((safeSeconds % 3600) / 60);
+    const s = safeSeconds % 60;
     return `${h > 0 ? h + ':' : ''}${m < 10 ? '0'+m : m}:${s < 10 ? '0'+s : s}`;
   };
 
@@ -1165,15 +1203,36 @@ const StudentView = ({ currentUser, currentSesi }) => {
      }
      if (!window.confirm("Waktu ujian akan mulai berjalan. Anda sudah siap?")) return;
      
-     const durasi = currentSesi.durasi_menit || 90;
-     const newEndTime = Date.now() + (durasi * 60000);
-     localStorage.setItem(`${examKey}_endTime`, newEndTime);
+     const durasiMenit = Math.max(1, Number(currentSesi.durasi_menit) || 90);
+     const newEndTime = Date.now() + (durasiMenit * 60000);
+     localStorage.setItem(`${examKey}_endTime`, String(newEndTime));
+     setTimeLeft(durasiMenit * 60);
      setEndTime(newEndTime);
      setExamMulai(true);
 
-     const { data: cekAkt } = await supabase.from('aktivitas_ujian').select('id').eq('siswa_id', currentUser.id).eq('sesi_ujian_id', currentSesi.id);
+     // Catat atau perbarui status Live Monitoring untuk sesi mata pelajaran yang sedang berjalan
+     const { data: cekAkt } = await supabase
+       .from('aktivitas_ujian')
+       .select('id')
+       .eq('siswa_id', currentUser.id)
+       .eq('sesi_ujian_id', currentSesi.id);
+
      if (!cekAkt || cekAkt.length === 0) {
-         await supabase.from('aktivitas_ujian').insert({ siswa_id: currentUser.id, sesi_ujian_id: currentSesi.id, status: 'Sedang Mengerjakan' });
+       await supabase.from('aktivitas_ujian').insert({
+         siswa_id: currentUser.id,
+         sesi_ujian_id: currentSesi.id,
+         waktu_mulai: new Date().toISOString(),
+         status: 'Sedang Mengerjakan'
+       });
+     } else {
+       await supabase
+         .from('aktivitas_ujian')
+         .update({
+           status: 'Sedang Mengerjakan',
+           waktu_mulai: new Date().toISOString()
+         })
+         .eq('siswa_id', currentUser.id)
+         .eq('sesi_ujian_id', currentSesi.id);
      }
   };
 
@@ -1195,8 +1254,9 @@ const StudentView = ({ currentUser, currentSesi }) => {
     }
 
     let totalNilai = 0;
-    soalList.forEach(soal => { if (jawabanSiswa[soal.id] === soal.kunci_jawaban) { totalNilai += soal.bobot_nilai; } });
-    setNilaiAkhir(totalNilai);
+    soalList.forEach(soal => { if (jawabanSiswa[soal.id] === soal.kunci_jawaban) { totalNilai += Number(soal.bobot_nilai || 0); } });
+    const nilaiBulat = Math.round(totalNilai * 100) / 100;
+    setNilaiAkhir(nilaiBulat);
 
     const dataUntukDisimpan = Object.keys(jawabanSiswa).map(soalId => ({ siswa_id: currentUser.id, sesi_ujian_id: currentSesi.id, soal_id: parseInt(soalId), jawaban_dipilih: jawabanSiswa[soalId] }));
     if (dataUntukDisimpan.length > 0) {
@@ -1305,7 +1365,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
                              <td className="p-4 text-center font-bold">1</td>
                              <td className="p-4 font-bold text-gray-800 text-lg">{paketInfo?.mata_pelajaran?.nama_mapel || 'Paket Ujian Belum Diset'}</td>
                              <td className="p-4 font-medium text-gray-600">{paketInfo?.kelas_jurusan || '-'}</td>
-                             <td className="p-4 font-mono font-bold text-gray-700">{currentSesi.durasi_menit} Menit</td>
+                             <td className="p-4 font-mono font-bold text-gray-700">{currentSesi.durasi_menit || 90} Menit</td>
                              <td className="p-4 flex justify-center">
                                 <button onClick={handleMulaiUjianClick} className="bg-yellow-400 hover:bg-yellow-500 text-yellow-900 font-bold px-6 py-2.5 rounded shadow-sm flex items-center transition transform hover:scale-105">
                                    <PlayCircle size={16} className="mr-2" /> Kerjakan
@@ -1399,14 +1459,39 @@ export default function CBTSystem() {
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    const { data: user, error } = await supabase.from('users').select('*').eq('nisn_nip', loginData.nisn).eq('password_text', loginData.password).single();
+    const cleanNisn = loginData.nisn.trim();
+    const cleanPass = loginData.password.trim();
+    const cleanToken = loginData.token.trim().toUpperCase();
+
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('*')
+      .eq('nisn_nip', cleanNisn)
+      .eq('password_text', cleanPass)
+      .single();
 
     if (error || !user) { alert("NISN/NIP/Username atau Password salah!"); return; }
     const userRole = user.role.toLowerCase().trim();
 
     if (userRole === 'siswa') {
-      const { data: sesi, error: sesiError } = await supabase.from('sesi_ujian').select('*').eq('token_ujian', loginData.token).eq('status', 'berjalan').single();
-      if (sesiError || !sesi) { alert("Token ujian tidak valid atau Ujian sedang ditutup!"); return; }
+      if (!cleanToken) { alert("Masukkan Token Ujian terlebih dahulu!"); return; }
+
+      const { data: sesiList, error: sesiError } = await supabase
+        .from('sesi_ujian')
+        .select('*')
+        .eq('token_ujian', cleanToken)
+        .eq('status', 'berjalan')
+        .limit(1);
+
+      const sesi = sesiList?.[0];
+      if (sesiError || !sesi) {
+        alert("Token ujian tidak valid atau Ujian sedang ditutup! Pastikan tidak ada spasi pada token dan status ruangan sudah Berjalan.");
+        return;
+      }
+      if (!sesi.paket_id) {
+        alert("Paket soal untuk ruangan ini belum dipilih oleh Admin/Proktor!");
+        return;
+      }
       setCurrentSesi(sesi);
     }
     
