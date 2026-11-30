@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { Monitor, LogOut, CheckCircle, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye } from 'lucide-react';
+import { Monitor, LogOut, CheckCircle, XCircle, X, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import logoSekolah from './assets/logo.png';
 
@@ -24,6 +24,10 @@ const DashboardView = ({ currentUser }) => {
   const [rekapNilai, setRekapNilai] = useState([]);
   const [analisisSoal, setAnalisisSoal] = useState([]);
   
+  // STATE DETAIL JAWABAN SISWA
+  const [detailJawabanModal, setDetailJawabanModal] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
   // STATE MONITORING
   const [logPelanggaran, setLogPelanggaran] = useState([]);
   const [aktivitasSiswa, setAktivitasSiswa] = useState([]);
@@ -53,6 +57,7 @@ const DashboardView = ({ currentUser }) => {
 
   useEffect(() => {
     setSelectedSoalIds([]);
+    setDetailJawabanModal(null);
     fetchData(true);
   }, [activeTab]);
 
@@ -87,15 +92,37 @@ const DashboardView = ({ currentUser }) => {
     }
 
     if (activeTab === 'nilai') {
-      const { data } = await supabase.from('jawaban_siswa').select(`id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`).limit(50000);
+      const { data } = await supabase
+        .from('jawaban_siswa')
+        .select(`id, soal_id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (id, paket_id, kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`)
+        .limit(50000);
+
       if (data) {
         const grupSiswa = {};
         data.forEach(item => {
           if (!item.users || !item.soal) return;
           const mapelNama = item.soal.mata_pelajaran?.nama_mapel || 'Tanpa Mapel';
-          const key = `${item.users.nisn_nip}_${item.soal.mapel_id}`;
-          if (!grupSiswa[key]) grupSiswa[key] = { siswa_id: item.users.id, nisn: item.users.nisn_nip, nama: item.users.nama_lengkap, kelas: item.users.kelas, mapel: mapelNama, nilai: 0 };
-          if (item.jawaban_dipilih === item.soal.kunci_jawaban) grupSiswa[key].nilai += Number(item.soal.bobot_nilai || 0);
+          const key = `${item.users.id}_${item.soal.mapel_id}`;
+          if (!grupSiswa[key]) {
+            grupSiswa[key] = {
+              siswa_id: item.users.id,
+              nisn: item.users.nisn_nip,
+              nama: item.users.nama_lengkap,
+              kelas: item.users.kelas,
+              mapel_id: item.soal.mapel_id,
+              paket_id: item.soal.paket_id,
+              mapel: mapelNama,
+              nilai: 0,
+              jawabanMap: {}
+            };
+          }
+          if (!grupSiswa[key].paket_id && item.soal.paket_id) {
+            grupSiswa[key].paket_id = item.soal.paket_id;
+          }
+          grupSiswa[key].jawabanMap[item.soal_id] = item.jawaban_dipilih;
+          if (item.jawaban_dipilih === item.soal.kunci_jawaban) {
+            grupSiswa[key].nilai += Number(item.soal.bobot_nilai || 0);
+          }
         });
         setRekapNilai(Object.values(grupSiswa));
       }
@@ -140,6 +167,71 @@ const DashboardView = ({ currentUser }) => {
     }
     
     if (showLoading) setLoading(false);
+  };
+
+  // --- FUNGSI LIHAT & EXPORT DETAIL JAWABAN SISWA ---
+  const handleLihatDetailJawaban = async (rekapItem) => {
+    setLoadingDetail(true);
+    try {
+      let soalQuery = supabase.from('soal').select('*').order('id', { ascending: true });
+      if (rekapItem.paket_id) {
+        soalQuery = soalQuery.eq('paket_id', rekapItem.paket_id);
+      } else {
+        const answeredIds = Object.keys(rekapItem.jawabanMap).map(Number);
+        soalQuery = soalQuery.in('id', answeredIds);
+      }
+
+      const { data: soalPaket, error } = await soalQuery;
+      if (error) throw error;
+
+      const daftarButir = (soalPaket || [])
+        .filter(s => s.status?.toLowerCase() === 'publish' || rekapItem.jawabanMap[s.id] !== undefined)
+        .map((soal, index) => {
+          const jawabanSiswa = rekapItem.jawabanMap[soal.id] || null;
+          const isBenar = jawabanSiswa !== null && jawabanSiswa === soal.kunci_jawaban;
+          return {
+            nomor: index + 1,
+            ...soal,
+            jawabanSiswa,
+            isBenar,
+            skorDidapat: isBenar ? Number(soal.bobot_nilai || 0) : 0
+          };
+        });
+
+      const totalBenar = daftarButir.filter(b => b.isBenar).length;
+      const totalKosong = daftarButir.filter(b => !b.jawabanSiswa).length;
+      const totalSalah = daftarButir.length - totalBenar - totalKosong;
+
+      setDetailJawabanModal({
+        ...rekapItem,
+        daftarButir,
+        totalBenar,
+        totalSalah,
+        totalKosong
+      });
+    } catch (err) {
+      alert("Gagal memuat detail jawaban: " + err.message);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const exportDetailJawabanExcel = (detail) => {
+    if (!detail || !detail.daftarButir?.length) return;
+    const rows = detail.daftarButir.map(b => ({
+      'No': b.nomor,
+      'Pertanyaan': b.teks_pertanyaan,
+      'Jawaban Siswa': b.jawabanSiswa ? `${b.jawabanSiswa}. ${b[`opsi_${b.jawabanSiswa.toLowerCase()}`] || ''}` : 'Tidak Dijawab',
+      'Kunci Jawaban': `${b.kunci_jawaban}. ${b[`opsi_${b.kunci_jawaban.toLowerCase()}`] || ''}`,
+      'Status': b.isBenar ? 'BENAR' : (b.jawabanSiswa ? 'SALAH' : 'KOSONG'),
+      'Skor': Math.round(b.skorDidapat * 100) / 100
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [{ wch: 6 }, { wch: 50 }, { wch: 30 }, { wch: 30 }, { wch: 15 }, { wch: 10 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Detail Jawaban");
+    const namaFile = `Detail_${detail.nama.replace(/\s+/g, '_')}_${detail.mapel.replace(/\s+/g, '_')}.xlsx`;
+    XLSX.writeFile(wb, namaFile);
   };
 
   // --- FUNGSI PILIH & HAPUS SOAL MASSAL ---
@@ -980,12 +1072,48 @@ const DashboardView = ({ currentUser }) => {
                   </div>
                   <div className="overflow-x-auto border rounded-lg">
                     <table className="w-full border-collapse text-left text-sm">
-                      <thead className="bg-gray-50 text-gray-700 font-semibold border-b"><tr><th className="p-4">NISN</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Mata Pelajaran</th><th className="p-4 text-center">Nilai Akhir</th><th className="p-4 text-center">Aksi Admin</th></tr></thead>
+                      <thead className="bg-gray-50 text-gray-700 font-semibold border-b">
+                        <tr>
+                          <th className="p-4">NISN</th>
+                          <th className="p-4">Nama Siswa</th>
+                          <th className="p-4">Kelas</th>
+                          <th className="p-4">Mata Pelajaran</th>
+                          <th className="p-4 text-center">Nilai Akhir</th>
+                          <th className="p-4 text-center">Aksi</th>
+                        </tr>
+                      </thead>
                       <tbody className="divide-y divide-gray-200">
                         {rekapNilai.filter(item => (filterKelasNilai === '' || item.kelas === filterKelasNilai) && (filterMapelNilai === '' || item.mapel === filterMapelNilai)).map((s, idx) => (
                           <tr key={idx} className="hover:bg-gray-50 transition">
-                            <td className="p-4 font-mono text-gray-600">{s.nisn}</td><td className="p-4 font-bold">{s.nama}</td><td className="p-4 text-gray-600">{s.kelas}</td><td className="p-4"><span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs font-bold">{s.mapel}</span></td><td className="p-4 text-center"><span className="bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full font-bold">{Math.round(s.nilai * 100) / 100}</span></td>
-                            <td className="p-4 text-center"><button onClick={async () => { if(!window.confirm("RESET UJIAN? Semua jawaban dan nilai siswa ini akan dihapus permanen!")) return; await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id); await supabase.from('log_pelanggaran').delete().eq('siswa_id', s.siswa_id); await supabase.from('aktivitas_ujian').delete().eq('siswa_id', s.siswa_id); alert("Ujian direset."); fetchData(true); }} className="bg-red-100 text-red-700 px-3 py-1 rounded font-bold text-xs flex items-center justify-center mx-auto hover:bg-red-200"><RefreshCcw size={12} className="mr-1"/> Reset Ujian</button></td>
+                            <td className="p-4 font-mono text-gray-600">{s.nisn}</td>
+                            <td className="p-4 font-bold">{s.nama}</td>
+                            <td className="p-4 text-gray-600">{s.kelas}</td>
+                            <td className="p-4"><span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs font-bold">{s.mapel}</span></td>
+                            <td className="p-4 text-center"><span className="bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full font-bold">{Math.round(s.nilai * 100) / 100}</span></td>
+                            <td className="p-4 text-center">
+                              <div className="flex items-center justify-center gap-2">
+                                <button
+                                  onClick={() => handleLihatDetailJawaban(s)}
+                                  disabled={loadingDetail}
+                                  className="bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-blue-100 transition"
+                                >
+                                  <Eye size={13} className="mr-1" /> Detail Jawaban
+                                </button>
+                                <button
+                                  onClick={async () => {
+                                    if(!window.confirm("RESET UJIAN? Semua jawaban dan nilai siswa ini akan dihapus permanen!")) return;
+                                    await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id);
+                                    await supabase.from('log_pelanggaran').delete().eq('siswa_id', s.siswa_id);
+                                    await supabase.from('aktivitas_ujian').delete().eq('siswa_id', s.siswa_id);
+                                    alert("Ujian direset.");
+                                    fetchData(true);
+                                  }}
+                                  className="bg-red-100 text-red-700 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-red-200 transition"
+                                >
+                                  <RefreshCcw size={12} className="mr-1"/> Reset
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1077,6 +1205,122 @@ const DashboardView = ({ currentUser }) => {
           )}
         </div>
       </main>
+
+      {/* MODAL DETAIL JAWABAN SISWA (BENAR / SALAH PER SOAL) */}
+      {detailJawabanModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-4xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            {/* HEADER MODAL */}
+            <div className="p-5 bg-slate-900 text-white flex flex-wrap justify-between items-center gap-4 shrink-0">
+              <div>
+                <p className="text-xs text-sky-400 font-bold uppercase tracking-wider">{detailJawabanModal.mapel}</p>
+                <h3 className="text-xl font-black">{detailJawabanModal.nama}</h3>
+                <p className="text-xs text-slate-300 font-mono">NISN: {detailJawabanModal.nisn} • Kelas: {detailJawabanModal.kelas}</p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 px-3 py-1.5 rounded-lg text-xs font-bold">
+                  Benar: {detailJawabanModal.totalBenar}
+                </div>
+                <div className="bg-red-500/20 border border-red-400/40 text-red-300 px-3 py-1.5 rounded-lg text-xs font-bold">
+                  Salah: {detailJawabanModal.totalSalah}
+                </div>
+                {detailJawabanModal.totalKosong > 0 && (
+                  <div className="bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg text-xs font-bold">
+                    Kosong: {detailJawabanModal.totalKosong}
+                  </div>
+                )}
+                <div className="bg-yellow-400 text-slate-950 px-3.5 py-1.5 rounded-lg text-xs font-black">
+                  Nilai: {Math.round(detailJawabanModal.nilai * 100) / 100}
+                </div>
+                <button
+                  onClick={() => exportDetailJawabanExcel(detailJawabanModal)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition"
+                >
+                  <Download size={14} /> Excel
+                </button>
+                <button
+                  onClick={() => setDetailJawabanModal(null)}
+                  className="bg-slate-700 hover:bg-slate-600 text-white p-1.5 rounded-lg transition"
+                  title="Tutup"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* ISI DAFTAR JAWABAN PER SOAL */}
+            <div className="p-6 overflow-y-auto space-y-4 bg-slate-50 flex-1">
+              {detailJawabanModal.daftarButir.map((butir) => (
+                <div
+                  key={butir.id}
+                  className={`bg-white p-4 rounded-xl border-l-4 shadow-sm ${
+                    butir.isBenar ? 'border-emerald-500' : 'border-red-500'
+                  }`}
+                >
+                  <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                    <span className="text-xs font-bold text-gray-500">Soal #{butir.nomor}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-gray-500">
+                        Skor: <strong className="text-gray-800">{Math.round(butir.skorDidapat * 100) / 100}</strong>
+                      </span>
+                      {butir.isBenar ? (
+                        <span className="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-xs font-bold flex items-center gap-1">
+                          <CheckCircle size={13} /> BENAR
+                        </span>
+                      ) : (
+                        <span className="bg-red-100 text-red-700 px-2.5 py-0.5 rounded-full text-xs font-bold flex items-center gap-1">
+                          <XCircle size={13} /> {butir.jawabanSiswa ? 'SALAH' : 'TIDAK DIJAWAB'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-sm font-bold text-gray-800 mb-3 whitespace-pre-line">{butir.teks_pertanyaan}</p>
+                  {butir.gambar_url && (
+                    <img src={butir.gambar_url} alt="Gambar Soal" className="max-h-36 mb-3 border rounded-lg p-1 bg-gray-50" />
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                    {['A', 'B', 'C', 'D', 'E'].map((opsi) => {
+                      const teksOpsi = butir[`opsi_${opsi.toLowerCase()}`];
+                      if (!teksOpsi) return null;
+
+                      const isKunci = butir.kunci_jawaban === opsi;
+                      const isDipilih = butir.jawabanSiswa === opsi;
+
+                      let styleOpsi = 'bg-gray-50 border-gray-200 text-gray-700';
+                      if (isKunci) {
+                        styleOpsi = 'bg-emerald-50 border-emerald-400 text-emerald-900 font-bold';
+                      } else if (isDipilih && !isKunci) {
+                        styleOpsi = 'bg-red-50 border-red-400 text-red-900 font-bold';
+                      }
+
+                      return (
+                        <div key={opsi} className={`p-2.5 rounded-lg border flex justify-between items-center gap-2 ${styleOpsi}`}>
+                          <span>{opsi}. {teksOpsi}</span>
+                          <div className="flex gap-1 shrink-0">
+                            {isDipilih && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isKunci ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'}`}>
+                                Jawaban Siswa
+                              </span>
+                            )}
+                            {isKunci && (
+                              <span className="bg-emerald-200 text-emerald-900 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                                Kunci
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1101,7 +1345,6 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const [endTime, setEndTime] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
 
-  // Kunci penyimpanan dipisah per paket_id agar tidak bentrok antar mata pelajaran
   const examKey = `exam_recovery_${currentUser.id}_${currentSesi.id}_${currentSesi.paket_id || 'default'}`;
 
   useEffect(() => {
@@ -1210,7 +1453,6 @@ const StudentView = ({ currentUser, currentSesi }) => {
      setEndTime(newEndTime);
      setExamMulai(true);
 
-     // Catat atau perbarui status Live Monitoring untuk sesi mata pelajaran yang sedang berjalan
      const { data: cekAkt } = await supabase
        .from('aktivitas_ujian')
        .select('id')
