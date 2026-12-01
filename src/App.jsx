@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
-import { Monitor, LogOut, CheckCircle, XCircle, X, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye, ShieldAlert } from 'lucide-react';
+import { Monitor, LogOut, CheckCircle, XCircle, X, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye, ShieldAlert, Maximize2 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import logoSekolah from './assets/logo.png';
 
@@ -44,6 +44,35 @@ const compressImageFile = (file, maxWidth = 1024, quality = 0.8) => {
 };
 
 // =========================================================================
+// --- HELPER AMBIL SEMUA BARIS JAWABAN (BEBAS BATAS 1.000 BARIS SUPABASE) ---
+// =========================================================================
+const fetchAllJawabanWithDetails = async () => {
+  const pageSize = 1000;
+  let allRows = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('jawaban_siswa')
+      .select(`id, siswa_id, soal_id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (id, paket_id, kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      console.error("Gagal mengambil jawaban:", error.message);
+      break;
+    }
+    if (!data || data.length === 0) break;
+
+    allRows = allRows.concat(data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return allRows;
+};
+
+// =========================================================================
 // --- ERROR BOUNDARY ANTI-LAYAR HITAM PADA HALAMAN UJIAN ---
 // =========================================================================
 class ExamErrorBoundary extends React.Component {
@@ -59,8 +88,8 @@ class ExamErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="max-w-lg mx-auto mt-12 p-6 bg-white rounded-2xl shadow-lg border-t-4 border-red-600 text-center space-y-4">
-          <AlertTriangle className="w-16 h-16 text-red-500 mx-auto" />
+        <div className="max-w-lg mx-auto mt-12 p-6 bg-white rounded-2xl shadow-lg border-t-4 border-blue-600 text-center space-y-4">
+          <AlertTriangle className="w-16 h-16 text-blue-500 mx-auto" />
           <h2 className="text-xl font-black text-gray-800">Tampilan Butir Soal Terganggu</h2>
           <p className="text-sm text-gray-600">
             Jawaban Anda sebelumnya tetap tersimpan aman. Silakan muat ulang soal atau langsung kumpulkan ujian Anda.
@@ -181,11 +210,7 @@ const DashboardView = ({ currentUser }) => {
     }
 
     if (activeTab === 'nilai') {
-      const { data } = await supabase
-        .from('jawaban_siswa')
-        .select(`id, soal_id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (id, paket_id, kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`)
-        .order('id', { ascending: true })
-        .limit(50000);
+      const data = await fetchAllJawabanWithDetails();
 
       if (data) {
         const grupSiswa = {};
@@ -203,31 +228,22 @@ const DashboardView = ({ currentUser }) => {
               paket_id: item.soal.paket_id,
               mapel: mapelNama,
               nilai: 0,
-              jawabanMap: {},
-              soalMap: {}
+              jawabanMap: {}
             };
           }
           if (!grupSiswa[key].paket_id && item.soal.paket_id) {
             grupSiswa[key].paket_id = item.soal.paket_id;
           }
-          // Simpan 1 jawaban unik per soal_id agar baris duplikat tidak menggandakan nilai
           grupSiswa[key].jawabanMap[item.soal_id] = item.jawaban_dipilih;
-          grupSiswa[key].soalMap[item.soal_id] = item.soal;
+          if (item.jawaban_dipilih === item.soal.kunci_jawaban) {
+            grupSiswa[key].nilai += Number(item.soal.bobot_nilai || 0);
+          }
         });
 
-        const hasilRekap = Object.values(grupSiswa).map(grup => {
-          let totalNilai = 0;
-          Object.keys(grup.jawabanMap).forEach(soalId => {
-            const soalObj = grup.soalMap[soalId];
-            if (soalObj && grup.jawabanMap[soalId] === soalObj.kunci_jawaban) {
-              totalNilai += Number(soalObj.bobot_nilai || 0);
-            }
-          });
-          return {
-            ...grup,
-            nilai: Math.round(totalNilai * 100) / 100
-          };
-        });
+        const hasilRekap = Object.values(grupSiswa).map(grup => ({
+          ...grup,
+          nilai: Math.round(grup.nilai * 100) / 100
+        }));
 
         setRekapNilai(hasilRekap);
       }
@@ -235,17 +251,10 @@ const DashboardView = ({ currentUser }) => {
 
     if (activeTab === 'analisis') {
       const { data: dSoal } = await supabase.from('soal').select('id, teks_pertanyaan, kunci_jawaban, mata_pelajaran(nama_mapel)').limit(10000);
-      const { data: dJawab } = await supabase.from('jawaban_siswa').select('siswa_id, soal_id, jawaban_dipilih').limit(50000);
+      const dJawab = await fetchAllJawabanWithDetails();
       if (dSoal && dJawab) {
-        // Deduplikasi jawaban per siswa + soal_id
-        const uniqueJawabMap = {};
-        dJawab.forEach(j => {
-          uniqueJawabMap[`${j.siswa_id}_${j.soal_id}`] = j;
-        });
-        const uniqueJawab = Object.values(uniqueJawabMap);
-
         const stats = dSoal.map(s => {
-          const answers = uniqueJawab.filter(j => j.soal_id === s.id);
+          const answers = dJawab.filter(j => j.soal_id === s.id);
           const correct = answers.filter(j => j.jawaban_dipilih === s.kunci_jawaban).length;
           const total = answers.length;
           return { id: s.id, mapel: s.mata_pelajaran?.nama_mapel || 'Unknown', teks: String(s.teks_pertanyaan || '').substring(0, 50) + '...', benar: correct, salah: total - correct, total: total, persentase: total === 0 ? 0 : Math.round((correct / total) * 100) };
@@ -1290,8 +1299,8 @@ const DashboardView = ({ currentUser }) => {
                   <div className="bg-white p-4 md:p-6 rounded-xl shadow-sm border border-red-200 border-t-4 border-t-red-500">
                     <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
                       <div>
-                        <h3 className="font-bold text-xl text-red-800 flex items-center"><Activity size={24} className="mr-2"/> Log Indikasi Kecurangan</h3>
-                        <p className="text-sm mt-1 text-gray-500">Layar siswa dikunci tetap menyala otomatis (Wake Lock). Pelanggaran tercatat saat pindah tab, split-screen, atau menutup layar (maks. 3x otomatis dikumpulkan).</p>
+                        <h3 className="font-bold text-xl text-red-800 flex items-center"><Activity size={24} className="mr-2"/> Log Keluar Layar / Pindah Aplikasi</h3>
+                        <p className="text-sm mt-1 text-gray-500">Notifikasi HP/browser diabaikan. Split-screen dikunci layar putih, sedangkan keluar layar/aplikasi lebih dari 3,5 detik dicatat diam-diam (peringatan ke-1 sampai ke-3) dan dikumpulkan otomatis pada pelanggaran ke-4.</p>
                       </div>
                     </div>
                     <div className="overflow-x-auto border rounded-lg">
@@ -1299,7 +1308,7 @@ const DashboardView = ({ currentUser }) => {
                         <thead><tr className="bg-red-50 text-red-800 border-b border-red-100"><th className="p-3">Waktu</th><th className="p-3">Ruangan / Mapel</th><th className="p-3">Nama Siswa</th><th className="p-3">Kelas</th><th className="p-3">Detail Pelanggaran</th></tr></thead>
                         <tbody className="divide-y divide-gray-100">
                           {logPelanggaran.length === 0 ? (
-                            <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada catatan pelanggaran yang terdeteksi.</td></tr>
+                            <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada catatan keluar layar yang terdeteksi.</td></tr>
                           ) : (
                             logPelanggaran.map((log) => (
                               <tr key={log.id} className="hover:bg-red-50/30">
@@ -1446,10 +1455,12 @@ const DashboardView = ({ currentUser }) => {
 };
 
 // =========================================================================
-// --- TAMPILAN SOAL SISWA (ANTI-CHEAT + ANTI-CRASH + ANTI-DUPLICATE) ---
+// --- TAMPILAN SOAL SISWA (EXAM MODE: HANYA SPLIT-SCREEN & KELUAR LAYAR) ---
 // =========================================================================
 const StudentView = ({ currentUser, currentSesi }) => {
-  const MAKS_PELANGGARAN = 3;
+  const MAKS_PELANGGARAN = 4;
+  const GRACE_PERIOD_MS = 5000;
+  const HIDDEN_TOLERANCE_MS = 3500;
 
   const [soalList, setSoalList] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1458,9 +1469,10 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isSelesai, setIsSelesai] = useState(false);
   const [nilaiAkhir, setNilaiAkhir] = useState(0);
-  const [showWarning, setShowWarning] = useState(false);
-  const [warningDetail, setWarningDetail] = useState({ ke: 0, alasan: '', durasi: 0, dikumpulkanPaksa: false });
-  const [jumlahPelanggaran, setJumlahPelanggaran] = useState(0);
+  const [showStartModal, setShowStartModal] = useState(false);
+  const [showCalmNotice, setShowCalmNotice] = useState(false);
+  const [noticeDetail, setNoticeDetail] = useState({ ke: 0, dikumpulkanPaksa: false });
+  const [isScreenLocked, setIsScreenLocked] = useState(false);
   
   const [examMulai, setExamMulai] = useState(false);
   const [paketInfo, setPaketInfo] = useState(null);
@@ -1474,49 +1486,40 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const soalListRef = useRef(soalList);
   const strikesRef = useRef(0);
   const lastViolationAtRef = useRef(0);
-  const leaveStartRef = useRef(null);
-  const activeLogIdRef = useRef(null);
+  const examStartedAtRef = useRef(0);
+  const fullscreenSupportedRef = useRef(false);
+  const hiddenTimerRef = useRef(null);
   const wakeLockRef = useRef(null);
-  const audioCtxRef = useRef(null);
   const isSubmittingRef = useRef(false);
 
   useEffect(() => { jawabanRef.current = jawabanSiswa; }, [jawabanSiswa]);
   useEffect(() => { soalListRef.current = soalList; }, [soalList]);
 
-  const bunyikanAlarm = () => {
+  const masukLayarPenuh = async () => {
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') ctx.resume();
-
-      [0, 0.25, 0.5].forEach((delay) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(920, ctx.currentTime + delay);
-        gain.gain.setValueAtTime(0.4, ctx.currentTime + delay);
-        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + delay + 0.18);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + 0.18);
-      });
+      const el = document.documentElement;
+      if (el.requestFullscreen) {
+        if (!document.fullscreenElement) {
+          await el.requestFullscreen();
+        }
+        fullscreenSupportedRef.current = true;
+      }
+      setIsScreenLocked(false);
     } catch (e) {
-      console.error("Audio alarm tidak didukung:", e);
+      // Jika perangkat (mis. iPhone Safari) menolak requestFullscreen, jangan jebak siswa di layar putih
+      fullscreenSupportedRef.current = false;
+      setIsScreenLocked(false);
     }
   };
 
+  // Wake Lock agar layar HP tidak redup/tidur sendiri
   useEffect(() => {
     const aktifkanWakeLock = async () => {
       try {
         if ('wakeLock' in navigator && examMulai && !isSelesai && document.visibilityState === 'visible') {
           wakeLockRef.current = await navigator.wakeLock.request('screen');
         }
-      } catch (err) {
-        console.warn("WakeLock gagal diaktifkan:", err.message);
-      }
+      } catch (err) {}
     };
 
     if (examMulai && !isSelesai) {
@@ -1533,86 +1536,86 @@ const StudentView = ({ currentUser, currentSesi }) => {
     };
   }, [examMulai, isSelesai]);
 
-  const catatPelanggaran = async (jenisAktivitas) => {
+  // ATURAN 1: Deteksi Split-Screen atau Keluar Fullscreen (Kunci Layar Putih Tanpa Mengurangi Kuota)
+  useEffect(() => {
+    if (!examMulai || isSelesai) return;
+
+    const cekKondisiLayar = () => {
+      // Abaikan 5 detik pertama setelah masuk ujian agar transisi fullscreen tidak salah baca
+      if (Date.now() - examStartedAtRef.current < GRACE_PERIOD_MS) return;
+
+      const exitedFullscreen = fullscreenSupportedRef.current && !document.fullscreenElement;
+      const isSplitScreen =
+        window.screen?.availWidth > 0 &&
+        (window.innerWidth < window.screen.availWidth * 0.78 ||
+          window.innerHeight < window.screen.availHeight * 0.58);
+
+      setIsScreenLocked(exitedFullscreen || isSplitScreen);
+    };
+
+    document.addEventListener('fullscreenchange', cekKondisiLayar);
+    window.addEventListener('resize', cekKondisiLayar);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', cekKondisiLayar);
+      window.removeEventListener('resize', cekKondisiLayar);
+    };
+  }, [examMulai, isSelesai]);
+
+  // Pencatatan pelanggaran diam-diam (tanpa suara) jika benar-benar keluar layar > 3.5 detik
+  const catatPelanggaranSenyap = async (jenisAktivitas) => {
     if (isSelesai || !examMulai || isSubmittingRef.current) return;
 
     const now = Date.now();
-    if (now - lastViolationAtRef.current < 2000) return;
+    if (now - lastViolationAtRef.current < 4000) return;
     lastViolationAtRef.current = now;
 
     const nextStrike = strikesRef.current + 1;
     strikesRef.current = nextStrike;
-    setJumlahPelanggaran(nextStrike);
     localStorage.setItem(`${examKey}_strikes`, String(nextStrike));
 
     const akanAutoSubmit = nextStrike >= MAKS_PELANGGARAN;
-    setWarningDetail({
-      ke: nextStrike,
-      alasan: jenisAktivitas,
-      durasi: 0,
-      dikumpulkanPaksa: akanAutoSubmit
+    setNoticeDetail({ ke: nextStrike, dikumpulkanPaksa: akanAutoSubmit });
+
+    await supabase.from('log_pelanggaran').insert({
+      siswa_id: currentUser.id,
+      sesi_ujian_id: currentSesi.id,
+      waktu: new Date().toISOString(),
+      keterangan: `${jenisAktivitas} (${nextStrike}/${MAKS_PELANGGARAN})`
     });
-    setShowWarning(true);
-    bunyikanAlarm();
-
-    const { data: insertedLog, error } = await supabase
-      .from('log_pelanggaran')
-      .insert({
-        siswa_id: currentUser.id,
-        sesi_ujian_id: currentSesi.id,
-        waktu: new Date().toISOString(),
-        keterangan: `${jenisAktivitas} (Pelanggaran ${nextStrike}/${MAKS_PELANGGARAN})`
-      })
-      .select('id')
-      .single();
-
-    if (!error && insertedLog) {
-      activeLogIdRef.current = insertedLog.id;
-    }
 
     if (akanAutoSubmit) {
       await handleKirimJawaban(true, true);
+    } else {
+      setShowCalmNotice(true);
     }
   };
 
+  // ATURAN 2: Hanya deteksi jika halaman benar-benar disembunyikan (pindah tab / keluar aplikasi)
+  // Notifikasi browser atau pop-up sistem TIDAK memicu event ini.
   useEffect(() => {
     if (!examMulai || isSelesai) return;
 
-    const handleVisibilityChange = async () => {
-      if (document.hidden) {
-        leaveStartRef.current = Date.now();
-        await catatPelanggaran('Pindah Tab / Keluar Aplikasi / Layar Ditutup');
-      } else if (leaveStartRef.current) {
-        const durasiDetik = Math.max(1, Math.round((Date.now() - leaveStartRef.current) / 1000));
-        leaveStartRef.current = null;
-        bunyikanAlarm();
-        setWarningDetail(prev => ({ ...prev, durasi: durasiDetik }));
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (Date.now() - examStartedAtRef.current < GRACE_PERIOD_MS) return;
 
-        if (activeLogIdRef.current) {
-          const strikeSaatIni = strikesRef.current;
-          await supabase
-            .from('log_pelanggaran')
-            .update({
-              keterangan: `Keluar Layar ${durasiDetik} detik (Pelanggaran ${strikeSaatIni}/${MAKS_PELANGGARAN})`
-            })
-            .eq('id', activeLogIdRef.current);
-          activeLogIdRef.current = null;
+        if (hiddenTimerRef.current) clearTimeout(hiddenTimerRef.current);
+        hiddenTimerRef.current = setTimeout(() => {
+          catatPelanggaranSenyap('Keluar Layar / Pindah Aplikasi Ujian');
+        }, HIDDEN_TOLERANCE_MS);
+      } else {
+        if (hiddenTimerRef.current) {
+          clearTimeout(hiddenTimerRef.current);
+          hiddenTimerRef.current = null;
         }
       }
     };
 
-    const handleWindowBlur = async () => {
-      if (!document.hidden) {
-        await catatPelanggaran('Membuka Floating Window / Split-Screen');
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("blur", handleWindowBlur);
-
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (hiddenTimerRef.current) clearTimeout(hiddenTimerRef.current);
     };
   }, [isSelesai, examMulai, currentUser.id, currentSesi.id]);
 
@@ -1625,7 +1628,6 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
       const savedStrikes = Number(localStorage.getItem(`${examKey}_strikes`) || 0);
       strikesRef.current = savedStrikes;
-      setJumlahPelanggaran(savedStrikes);
 
       let savedData = null;
       try {
@@ -1640,7 +1642,6 @@ const StudentView = ({ currentUser, currentSesi }) => {
         const publishedSoal = data.filter(s => s.status?.toLowerCase() === 'publish');
 
         if (publishedSoal.length > 0) {
-          // Cek apakah siswa sudah pernah mengumpulkan jawaban untuk paket ujian ini
           const publishedIds = publishedSoal.map(s => s.id);
           const { data: existingAnswers } = await supabase
             .from('jawaban_siswa')
@@ -1650,12 +1651,11 @@ const StudentView = ({ currentUser, currentSesi }) => {
             .order('id', { ascending: true });
 
           if (existingAnswers && existingAnswers.length > 0) {
-            const uniqueAns = {};
-            existingAnswers.forEach(a => { uniqueAns[a.soal_id] = a.jawaban_dipilih; });
             let skorSudahAda = 0;
-            publishedSoal.forEach(s => {
-              if (uniqueAns[s.id] === s.kunci_jawaban) {
-                skorSudahAda += Number(s.bobot_nilai || 0);
+            existingAnswers.forEach(a => {
+              const soalObj = publishedSoal.find(s => s.id === a.soal_id);
+              if (soalObj && a.jawaban_dipilih === soalObj.kunci_jawaban) {
+                skorSudahAda += Number(soalObj.bobot_nilai || 0);
               }
             });
             setNilaiAkhir(Math.round(skorSudahAda * 100) / 100);
@@ -1687,6 +1687,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
       if (rawSavedEndTime) {
         const parsedEndTime = Number(rawSavedEndTime);
         if (Number.isFinite(parsedEndTime) && parsedEndTime > Date.now()) {
+          examStartedAtRef.current = Date.now();
           setEndTime(parsedEndTime);
           setTimeLeft(Math.max(1, Math.floor((parsedEndTime - Date.now()) / 1000)));
           setExamMulai(true);
@@ -1704,9 +1705,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
     if (soalList.length > 0 && examMulai && !isSelesai) {
        try {
          localStorage.setItem(examKey, JSON.stringify({ jawabanSiswa, raguRagu, shuffledSoal: soalList }));
-       } catch (e) {
-         console.warn("Penyimpanan lokal penuh:", e);
-       }
+       } catch (e) {}
     }
   }, [jawabanSiswa, raguRagu, soalList, isSelesai, examMulai]);
 
@@ -1737,21 +1736,17 @@ const StudentView = ({ currentUser, currentSesi }) => {
     return `${h > 0 ? h + ':' : ''}${m < 10 ? '0'+m : m}:${s < 10 ? '0'+s : s}`;
   };
 
-  const handleMulaiUjianClick = async () => {
+  const handleMulaiUjianClick = () => {
      if (soalList.length === 0) {
         alert("Soal belum tersedia/belum dipublish oleh Guru!"); return;
      }
-     if (!window.confirm("PERHATIAN TATA TERTIB UJIAN:\n\n1. Layar HP dikunci tetap menyala otomatis selama ujian.\n2. Dilarang keluar aplikasi, pindah tab, split-screen, atau menekan tombol power.\n3. Pelanggaran ke-3 akan OTOMATIS MENGUMPULKAN ujian Anda!\n\nSudah siap memulai ujian?")) return;
-     
-     try {
-       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-       if (AudioCtx && !audioCtxRef.current) {
-         audioCtxRef.current = new AudioCtx();
-       }
-       if (audioCtxRef.current?.state === 'suspended') {
-         await audioCtxRef.current.resume();
-       }
-     } catch (e) {}
+     setShowStartModal(true);
+  };
+
+  const konfirmasiMulaiUjian = async () => {
+     setShowStartModal(false);
+     examStartedAtRef.current = Date.now();
+     await masukLayarPenuh();
 
      const durasiMenit = Math.max(1, Number(currentSesi.durasi_menit) || 90);
      const newEndTime = Date.now() + (durasiMenit * 60000);
@@ -1809,12 +1804,15 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
     isSubmittingRef.current = true;
 
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+
     let totalNilai = 0;
     currentSoalList.forEach(soal => { if (currentJawaban[soal.id] === soal.kunci_jawaban) { totalNilai += Number(soal.bobot_nilai || 0); } });
     const nilaiBulat = Math.round(totalNilai * 100) / 100;
     setNilaiAkhir(nilaiBulat);
 
-    // Hapus data lama untuk soal paket ini sebelum insert agar tidak pernah duplikat
     const soalIdsPaket = currentSoalList.map(s => s.id);
     if (soalIdsPaket.length > 0) {
       await supabase
@@ -1831,14 +1829,15 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
     await supabase
       .from('aktivitas_ujian')
-      .update({ status: karenaPelanggaran ? 'Diskualifikasi / Auto-Submit (3x Pelanggaran)' : 'Selesai Ujian' })
+      .update({ status: karenaPelanggaran ? 'Auto-Submit (Keluar Layar Ujian)' : 'Selesai Ujian' })
       .eq('siswa_id', currentUser.id)
       .eq('sesi_ujian_id', currentSesi.id);
     
     localStorage.removeItem(examKey);
     localStorage.removeItem(`${examKey}_endTime`);
     localStorage.removeItem(`${examKey}_strikes`);
-    setShowWarning(false);
+    setShowCalmNotice(false);
+    setIsScreenLocked(false);
     setIsSelesai(true);
   };
 
@@ -1851,12 +1850,12 @@ const StudentView = ({ currentUser, currentSesi }) => {
     let colorClass = "text-orange-500";
     let bgClass = "bg-orange-50 border-orange-200";
 
-    if (warningDetail.dikumpulkanPaksa) {
+    if (noticeDetail.dikumpulkanPaksa) {
         EmoticonIcon = ShieldAlert;
-        message = "Ujian Dihentikan Sistem!";
-        subMessage = `Anda telah melampaui batas maksimal ${MAKS_PELANGGARAN}x pelanggaran keluar layar. Jawaban terakhir Anda otomatis dikumpulkan.`;
-        colorClass = "text-red-600";
-        bgClass = "bg-red-50 border-red-200";
+        message = "Ujian Dikumpulkan Otomatis";
+        subMessage = "Sistem mendeteksi Anda meninggalkan layar ujian hingga batas maksimal. Jawaban terakhir Anda telah otomatis tersimpan dan dikumpulkan.";
+        colorClass = "text-slate-700";
+        bgClass = "bg-slate-100 border-slate-300";
     } else if (nilaiAkhir >= 85) { 
         EmoticonIcon = Award; 
         message = "Luar Biasa!"; 
@@ -1873,9 +1872,9 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
     return (
       <div className="max-w-2xl mx-auto mt-10 p-6 pb-24">
-        <div className={`bg-white rounded-2xl shadow-xl overflow-hidden border-t-8 ${warningDetail.dikumpulkanPaksa ? 'border-red-600' : (nilaiAkhir >= 85 ? 'border-blue-500' : nilaiAkhir >= 70 ? 'border-emerald-500' : 'border-orange-500')}`}>
+        <div className={`bg-white rounded-2xl shadow-xl overflow-hidden border-t-8 ${noticeDetail.dikumpulkanPaksa ? 'border-slate-700' : (nilaiAkhir >= 85 ? 'border-blue-500' : nilaiAkhir >= 70 ? 'border-emerald-500' : 'border-orange-500')}`}>
            <div className="p-8 text-center border-b border-gray-100">
-               <EmoticonIcon className={`w-24 h-24 mx-auto mb-4 ${colorClass} animate-bounce`} />
+               <EmoticonIcon className={`w-24 h-24 mx-auto mb-4 ${colorClass}`} />
                <h2 className={`text-3xl font-black mb-2 ${colorClass}`}>{message}</h2>
                <p className="text-gray-600 max-w-md mx-auto">{subMessage}</p>
            </div>
@@ -1909,6 +1908,39 @@ const StudentView = ({ currentUser, currentSesi }) => {
   if (!examMulai) {
      return (
         <div className="max-w-4xl mx-auto p-4 md:p-6 mt-6 pb-24">
+           {/* MODAL KONFIRMASI DALAM HALAMAN (TANPA POP-UP BROWSER) */}
+           {showStartModal && (
+             <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+               <div className="bg-white max-w-md w-full rounded-2xl p-6 shadow-2xl space-y-4">
+                 <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                   <Maximize2 size={24} />
+                 </div>
+                 <h3 className="text-xl font-black text-center text-gray-900">Mulai Ujian Sekarang?</h3>
+                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+                   <p>• Layar otomatis masuk ke mode <strong>Layar Penuh</strong>.</p>
+                   <p>• Jika membuka <strong>split-screen</strong>, tampilan soal akan terkunci layar putih sampai dikembalikan ke layar penuh.</p>
+                   <p>• Jika <strong>keluar dari layar ujian / pindah aplikasi</strong>, sistem mencatat ke Pengawas (peringatan 1–3, pelanggaran ke-4 otomatis dikumpulkan).</p>
+                 </div>
+                 <div className="flex gap-3 pt-1">
+                   <button
+                     type="button"
+                     onClick={() => setShowStartModal(false)}
+                     className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold py-2.5 rounded-xl text-sm transition"
+                   >
+                     Batal
+                   </button>
+                   <button
+                     type="button"
+                     onClick={konfirmasiMulaiUjian}
+                     className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                   >
+                     Mulai Ujian
+                   </button>
+                 </div>
+               </div>
+             </div>
+           )}
+
            <div className="bg-white rounded-2xl shadow-md border border-gray-200 overflow-hidden mb-8 flex flex-col md:flex-row">
               <div className="bg-blue-600 text-white p-8 md:w-1/3 flex flex-col justify-center items-center text-center">
                   <div className="bg-white/20 p-4 rounded-full mb-4">
@@ -1919,15 +1951,14 @@ const StudentView = ({ currentUser, currentSesi }) => {
                   <span className="bg-blue-800 px-3 py-1 rounded-full text-xs font-bold">{currentUser.kelas}</span>
               </div>
               <div className="p-8 md:w-2/3 flex flex-col justify-center">
-                  <h2 className="text-2xl font-black text-gray-800 mb-4 flex items-center"><Info className="mr-2 text-blue-500"/> Persiapan & Aturan Anti-Curang</h2>
+                  <h2 className="text-2xl font-black text-gray-800 mb-4 flex items-center"><Info className="mr-2 text-blue-500"/> Mode Ujian Layar Penuh</h2>
                   <p className="text-gray-600 mb-3 leading-relaxed">
-                     Sistem mengaktifkan mode <strong>Layar Tetap Menyala Otomatis</strong> sehingga layar perangkat Anda tidak akan mati sendiri selama ujian berlangsung.
+                     Setelah menekan tombol <strong>Kerjakan</strong>, sistem mengaktifkan <strong>Mode Layar Penuh (Exam Lock)</strong> agar pengerjaan ujian tetap fokus.
                   </p>
-                  <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-5 text-sm text-red-800 space-y-1">
-                     <p className="font-bold">Peringatan Keras Sistem Pengawas:</p>
-                     <p>• Dilarang keluar aplikasi, pindah tab, split-screen, atau mengunci layar.</p>
-                     <p>• Pelanggaran otomatis membunyikan alarm dan mengirim laporan ke Pengawas.</p>
-                     <p>• <strong>Batas maksimal {MAKS_PELANGGARAN}x pelanggaran: ujian otomatis dihentikan & dikumpulkan!</strong></p>
+                  <div className="bg-slate-100 border border-slate-300 rounded-xl p-4 mb-5 text-sm text-slate-800 space-y-1">
+                     <p className="font-bold">Tata Tertib Sistem:</p>
+                     <p>• Dilarang menggunakan split-screen, keluar layar penuh, atau berpindah ke aplikasi lain.</p>
+                     <p>• Keluar dari layar ujian tercatat otomatis ke Pengawas (peringatan 1–3, pelanggaran ke-4 ujian dikumpulkan otomatis).</p>
                   </div>
                   <p className="font-bold text-blue-600 text-lg">Selamat mengerjakan dan semoga sukses!</p>
               </div>
@@ -1975,37 +2006,45 @@ const StudentView = ({ currentUser, currentSesi }) => {
       onRecover={() => setCurrentIndex(0)}
       onForceSubmit={() => handleKirimJawaban(true, false)}
     >
-      <div className="max-w-6xl mx-auto p-4 md:p-6 pb-24 relative">
-        {showWarning && (
-          <div className="fixed inset-0 bg-red-950/95 z-50 flex flex-col items-center justify-center p-6 text-center">
-            <AlertTriangle className="w-28 h-28 text-yellow-400 mb-4 animate-bounce" />
-            <span className="bg-yellow-400 text-red-950 font-black px-4 py-1 rounded-full text-sm mb-3 uppercase tracking-wider">
-              PELANGGARAN KE-{warningDetail.ke} DARI {MAKS_PELANGGARAN}
-            </span>
-            <h1 className="text-3xl md:text-4xl font-black text-white mb-3">TERDETEKSI KELUAR LAYAR UJIAN!</h1>
-            <p className="text-red-200 max-w-md mb-2 text-sm">
-              Aktivitas: <strong>{warningDetail.alasan}</strong>
-              {warningDetail.durasi > 0 && ` (selama ${warningDetail.durasi} detik)`}
-            </p>
-            <p className="text-yellow-300 font-bold max-w-md mb-8 text-sm">
-              {warningDetail.ke >= MAKS_PELANGGARAN - 1
-                ? "PERINGATAN TERAKHIR! Jika keluar layar 1 kali lagi, ujian Anda otomatis dikumpulkan sekarang juga!"
-                : `Sisa toleransi Anda tinggal ${MAKS_PELANGGARAN - warningDetail.ke} kali lagi sebelum ujian dikumpulkan paksa.`}
-            </p>
-            <button
-              onClick={() => setShowWarning(false)}
-              className="bg-white text-red-900 font-black py-3.5 px-8 rounded-xl shadow-lg hover:bg-gray-100 transition"
-            >
-              Saya Mengerti & Kembali Ujian
-            </button>
+      <div
+        onContextMenu={(e) => e.preventDefault()}
+        onCopy={(e) => e.preventDefault()}
+        onCut={(e) => e.preventDefault()}
+        className="max-w-6xl mx-auto p-4 md:p-6 pb-24 relative select-none overscroll-none"
+      >
+        {/* LAYAR PUTIH KUNCI FULLSCREEN / SPLIT-SCREEN & PERINGATAN KELUAR LAYAR */}
+        {(isScreenLocked || showCalmNotice) && (
+          <div className="fixed inset-0 bg-white z-50 flex flex-col items-center justify-center p-6 text-center">
+            <div className="bg-slate-50 border border-slate-200 max-w-md w-full rounded-2xl p-6 shadow-lg space-y-4">
+              <div className="w-14 h-14 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                <Maximize2 size={28} />
+              </div>
+              <h2 className="text-xl font-black text-slate-900">
+                {showCalmNotice ? `Peringatan Keluar Layar (${noticeDetail.ke}/${MAKS_PELANGGARAN})` : 'Tampilan Layar Penuh Diperlukan'}
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {showCalmNotice
+                  ? `Sistem mencatat Anda meninggalkan layar ujian ke Pengawas (${noticeDetail.ke}/${MAKS_PELANGGARAN}). Jika keluar layar ${Math.max(1, MAKS_PELANGGARAN - noticeDetail.ke)} kali lagi, ujian akan otomatis dikumpulkan.`
+                  : 'Ujian tidak dapat dikerjakan dalam mode split-screen atau layar kecil. Tutup split-screen lalu tekan tombol di bawah untuk melanjutkan.'}
+              </p>
+              <button
+                onClick={() => {
+                  setShowCalmNotice(false);
+                  masukLayarPenuh();
+                }}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-xl transition"
+              >
+                Kembali ke Layar Penuh Ujian
+              </button>
+            </div>
           </div>
         )}
 
         <div className="bg-white p-4 rounded-lg shadow border border-gray-200 mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
             <div><h2 className="text-xl font-bold text-gray-800">{paketInfo?.mata_pelajaran?.nama_mapel}</h2><p className="text-sm text-gray-600">Peserta: <span className="font-bold text-blue-600">{currentUser?.nama_lengkap}</span></p></div>
             <div className="flex flex-wrap items-center gap-2.5">
-               <div className={`px-3.5 py-2 rounded-lg font-bold text-xs flex items-center border ${jumlahPelanggaran > 0 ? 'bg-red-100 text-red-800 border-red-300' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
-                 <ShieldAlert size={15} className="mr-1.5" /> Pelanggaran: {jumlahPelanggaran}/{MAKS_PELANGGARAN}
+               <div className="bg-slate-100 text-slate-700 px-3 py-2 rounded-lg font-bold text-xs flex items-center border border-slate-200">
+                 <ShieldAlert size={14} className="mr-1.5 text-blue-600" /> Exam Lock Aktif
                </div>
                <div className="bg-red-50 text-red-700 px-4 py-2 rounded-lg font-mono font-bold flex items-center border border-red-200"><Timer size={18} className="mr-2 animate-pulse" /> {formatTime(timeLeft)}</div>
                <div className="bg-gray-800 text-white px-4 py-2 rounded-lg font-mono font-bold text-sm">Terjawab: {Object.keys(jawabanSiswa).length} / {soalList.length}</div>
@@ -2024,6 +2063,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
                       alt="Gambar Soal"
                       loading="lazy"
                       decoding="async"
+                      draggable={false}
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                       className="max-h-72 w-auto object-contain rounded-lg"
                     />
@@ -2205,7 +2245,7 @@ export default function CBTSystem() {
   }
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-50 font-sans text-slate-800">
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-50 font-sans text-slate-800 overscroll-none">
       
       {/* NAVBAR ATAS */}
       <nav className="h-16 shrink-0 bg-white border-b border-slate-200 px-6 flex justify-between items-center z-20 shadow-sm">
@@ -2225,7 +2265,15 @@ export default function CBTSystem() {
             <p className="text-[11px] text-slate-400 capitalize">{currentUser?.role}</p>
           </div>
           <button 
-            onClick={() => { setIsLoggedIn(false); setCurrentUser(null); setCurrentSesi(null); setLoginData({ nisn: '', password: '', token: '' }); }} 
+            onClick={() => {
+              if (document.fullscreenElement && document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+              }
+              setIsLoggedIn(false);
+              setCurrentUser(null);
+              setCurrentSesi(null);
+              setLoginData({ nisn: '', password: '', token: '' });
+            }} 
             className="bg-red-50 text-red-600 hover:bg-red-100 border border-red-100 text-xs font-semibold px-4 py-2 rounded-xl transition flex items-center gap-2"
           >
             <LogOut size={16} /> Keluar
@@ -2236,7 +2284,7 @@ export default function CBTSystem() {
       {/* AREA KONTEN UTAMA */}
       <div className="flex-1 min-h-0 w-full relative">
         {currentUser?.role === 'siswa' ? (
-          <div className="h-full w-full overflow-y-auto">
+          <div className="h-full w-full overflow-y-auto overscroll-none">
              <StudentView currentUser={currentUser} currentSesi={currentSesi} />
           </div>
         ) : (
