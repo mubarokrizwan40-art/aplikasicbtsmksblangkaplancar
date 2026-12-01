@@ -1,8 +1,98 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
-import { Monitor, LogOut, CheckCircle, XCircle, X, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye } from 'lucide-react';
+import { Monitor, LogOut, CheckCircle, XCircle, X, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle, BookOpen, PlusCircle, Trash2, ClipboardList, LayoutDashboard, Users, UserCog, Book, FileSpreadsheet, Activity, Download, Timer, BarChart, RefreshCcw, Edit, ArrowLeft, Info, Award, ThumbsUp, Flame, PlayCircle, Eye, ShieldAlert } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import logoSekolah from './assets/logo.png';
+
+// =========================================================================
+// --- HELPER KOMPRESI GAMBAR OTOMATIS (CEGAH LAYAR HITAM / OOM DI HP) ---
+// =========================================================================
+const compressImageFile = (file, maxWidth = 1024, quality = 0.8) => {
+  return new Promise((resolve) => {
+    if (!file || !file.type.startsWith('image/')) {
+      resolve(file);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob && blob.size < file.size) {
+              resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }));
+            } else {
+              resolve(file);
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      };
+      img.onerror = () => resolve(file);
+      img.src = event.target.result;
+    };
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+};
+
+// =========================================================================
+// --- ERROR BOUNDARY ANTI-LAYAR HITAM PADA HALAMAN UJIAN ---
+// =========================================================================
+class ExamErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMsg: error?.message || 'Terjadi gangguan tampilan soal.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-lg mx-auto mt-12 p-6 bg-white rounded-2xl shadow-lg border-t-4 border-red-600 text-center space-y-4">
+          <AlertTriangle className="w-16 h-16 text-red-500 mx-auto" />
+          <h2 className="text-xl font-black text-gray-800">Tampilan Butir Soal Terganggu</h2>
+          <p className="text-sm text-gray-600">
+            Jawaban Anda sebelumnya tetap tersimpan aman. Silakan muat ulang soal atau langsung kumpulkan ujian Anda.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <button
+              onClick={() => {
+                this.setState({ hasError: false, errorMsg: '' });
+                if (this.props.onRecover) this.props.onRecover();
+              }}
+              className="bg-blue-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-blue-700"
+            >
+              Kembali ke Soal #1
+            </button>
+            {this.props.onForceSubmit && (
+              <button
+                onClick={() => {
+                  this.setState({ hasError: false, errorMsg: '' });
+                  this.props.onForceSubmit();
+                }}
+                className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-emerald-700"
+              >
+                Kumpulkan Ujian Sekarang
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // =========================================================================
 // --- DASHBOARD TERPADU (ADMIN, GURU, & PENGAWAS) ---
@@ -10,7 +100,6 @@ import logoSekolah from './assets/logo.png';
 const DashboardView = ({ currentUser }) => {
   const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'proktor';
   const isGuru = currentUser?.role === 'guru';
-  const isPengawas = currentUser?.role === 'pengawas';
 
   const [activeTab, setActiveTab] = useState(isAdmin ? 'ruangan' : (isGuru ? 'soal' : 'monitoring'));
 
@@ -95,6 +184,7 @@ const DashboardView = ({ currentUser }) => {
       const { data } = await supabase
         .from('jawaban_siswa')
         .select(`id, soal_id, jawaban_dipilih, users (id, nisn_nip, nama_lengkap, kelas), soal (id, paket_id, kunci_jawaban, bobot_nilai, mapel_id, mata_pelajaran(nama_mapel))`)
+        .order('id', { ascending: true })
         .limit(50000);
 
       if (data) {
@@ -113,30 +203,52 @@ const DashboardView = ({ currentUser }) => {
               paket_id: item.soal.paket_id,
               mapel: mapelNama,
               nilai: 0,
-              jawabanMap: {}
+              jawabanMap: {},
+              soalMap: {}
             };
           }
           if (!grupSiswa[key].paket_id && item.soal.paket_id) {
             grupSiswa[key].paket_id = item.soal.paket_id;
           }
+          // Simpan 1 jawaban unik per soal_id agar baris duplikat tidak menggandakan nilai
           grupSiswa[key].jawabanMap[item.soal_id] = item.jawaban_dipilih;
-          if (item.jawaban_dipilih === item.soal.kunci_jawaban) {
-            grupSiswa[key].nilai += Number(item.soal.bobot_nilai || 0);
-          }
+          grupSiswa[key].soalMap[item.soal_id] = item.soal;
         });
-        setRekapNilai(Object.values(grupSiswa));
+
+        const hasilRekap = Object.values(grupSiswa).map(grup => {
+          let totalNilai = 0;
+          Object.keys(grup.jawabanMap).forEach(soalId => {
+            const soalObj = grup.soalMap[soalId];
+            if (soalObj && grup.jawabanMap[soalId] === soalObj.kunci_jawaban) {
+              totalNilai += Number(soalObj.bobot_nilai || 0);
+            }
+          });
+          return {
+            ...grup,
+            nilai: Math.round(totalNilai * 100) / 100
+          };
+        });
+
+        setRekapNilai(hasilRekap);
       }
     }
 
     if (activeTab === 'analisis') {
       const { data: dSoal } = await supabase.from('soal').select('id, teks_pertanyaan, kunci_jawaban, mata_pelajaran(nama_mapel)').limit(10000);
-      const { data: dJawab } = await supabase.from('jawaban_siswa').select('soal_id, jawaban_dipilih').limit(50000);
+      const { data: dJawab } = await supabase.from('jawaban_siswa').select('siswa_id, soal_id, jawaban_dipilih').limit(50000);
       if (dSoal && dJawab) {
+        // Deduplikasi jawaban per siswa + soal_id
+        const uniqueJawabMap = {};
+        dJawab.forEach(j => {
+          uniqueJawabMap[`${j.siswa_id}_${j.soal_id}`] = j;
+        });
+        const uniqueJawab = Object.values(uniqueJawabMap);
+
         const stats = dSoal.map(s => {
-          const answers = dJawab.filter(j => j.soal_id === s.id);
+          const answers = uniqueJawab.filter(j => j.soal_id === s.id);
           const correct = answers.filter(j => j.jawaban_dipilih === s.kunci_jawaban).length;
           const total = answers.length;
-          return { id: s.id, mapel: s.mata_pelajaran?.nama_mapel || 'Unknown', teks: s.teks_pertanyaan.substring(0, 50) + '...', benar: correct, salah: total - correct, total: total, persentase: total === 0 ? 0 : Math.round((correct / total) * 100) };
+          return { id: s.id, mapel: s.mata_pelajaran?.nama_mapel || 'Unknown', teks: String(s.teks_pertanyaan || '').substring(0, 50) + '...', benar: correct, salah: total - correct, total: total, persentase: total === 0 ? 0 : Math.round((correct / total) * 100) };
         });
         setAnalisisSoal(stats);
       }
@@ -479,8 +591,9 @@ const DashboardView = ({ currentUser }) => {
     let finalGambarUrl = null;
     try {
       if (selectedImage) {
-        const fileName = `${Date.now()}.${selectedImage.name.split('.').pop()}`;
-        await supabase.storage.from('soal-gambar').upload(fileName, selectedImage);
+        const compressedFile = await compressImageFile(selectedImage, 1024, 0.8);
+        const fileName = `${Date.now()}.${compressedFile.name.split('.').pop()}`;
+        await supabase.storage.from('soal-gambar').upload(fileName, compressedFile);
         finalGambarUrl = supabase.storage.from('soal-gambar').getPublicUrl(fileName).data.publicUrl;
       }
 
@@ -579,13 +692,13 @@ const DashboardView = ({ currentUser }) => {
 
       {/* KONTEN UTAMA TERPISAH DENGAN PADDING DI ELEMEN ANAK */}
       <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-50">
-        <div className="p-6 md:p-8 pb-24 max-w-6xl mx-auto space-y-6">
+        <div className="p-4 md:p-8 pb-24 max-w-6xl mx-auto space-y-6">
           {loading ? (<div className="p-10 text-center font-bold text-gray-500 animate-pulse">Memuat Data Sistem...</div>) : (
             <>
               {/* COMMAND CENTER */}
               {activeTab === 'ruangan' && isAdmin && (
                 <div className="space-y-6">
-                  <div className="flex justify-between items-center bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+                  <div className="flex flex-wrap justify-between items-center gap-4 bg-white p-6 rounded-xl shadow-sm border border-gray-200">
                       <div><h2 className="text-2xl font-black text-gray-800">Command Center Ruangan</h2></div>
                       <form onSubmit={handleTambahRuangan} className="flex gap-2 bg-gray-50 p-2 rounded-lg border">
                         <input required placeholder="Cth: Ruang Laboratorium 1" className="border p-2 text-sm rounded outline-none w-56" value={formRuangan.nama} onChange={e => setFormRuangan({nama: e.target.value})} />
@@ -775,15 +888,15 @@ const DashboardView = ({ currentUser }) => {
                     <>
                       <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
                         <h3 className="font-bold text-xl mb-4 text-gray-800">Tambah Data Ujian Baru</h3>
-                        <form onSubmit={handleTambahPaket} className="flex items-end gap-4">
-                          <div className="flex-1">
+                        <form onSubmit={handleTambahPaket} className="flex flex-wrap items-end gap-4">
+                          <div className="flex-1 min-w-[200px]">
                             <label className="text-xs font-bold text-gray-500 block mb-1">MATA PELAJARAN</label>
                             <select required className="w-full border p-2.5 rounded outline-none" value={formPaket.mapel_id} onChange={e=>setFormPaket({...formPaket, mapel_id: e.target.value})}>
                               <option value="">- Pilih Mapel -</option>
                               {daftarMapel.map(m=><option key={m.id} value={m.id}>{m.nama_mapel}</option>)}
                             </select>
                           </div>
-                          <div className="flex-1">
+                          <div className="flex-1 min-w-[200px]">
                             <label className="text-xs font-bold text-gray-500 block mb-1">KELAS / JURUSAN</label>
                             <select required className="w-full border p-2.5 rounded outline-none" value={formPaket.kelas_jurusan} onChange={e=>setFormPaket({...formPaket, kelas_jurusan: e.target.value})}>
                               <option value="">- Pilih Kelas -</option>
@@ -798,31 +911,33 @@ const DashboardView = ({ currentUser }) => {
 
                       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                         <div className="p-5 border-b bg-gray-50"><h3 className="font-bold text-lg text-gray-800">Daftar Data Ujian (Bank Soal)</h3></div>
-                        <table className="w-full text-left text-sm border-collapse">
-                          <thead><tr className="bg-white border-b"><th className="p-4">#</th><th className="p-4">Mata Pelajaran</th><th className="p-4">Kelas/Jurusan</th><th className="p-4 text-center">Jumlah Soal</th><th className="p-4 text-center">Status</th><th className="p-4 text-center">Opsi</th></tr></thead>
-                          <tbody className="divide-y divide-gray-100">
-                            {daftarPaket.map((paket, index) => {
-                              const jumlahSoal = daftarSoal.filter(s => s.paket_id === paket.id).length;
-                              return (
-                                <tr key={paket.id} className="hover:bg-gray-50">
-                                  <td className="p-4 text-gray-500">{index + 1}</td>
-                                  <td className="p-4 font-bold text-gray-800">{paket.mata_pelajaran?.nama_mapel}</td>
-                                  <td className="p-4 font-medium text-gray-600">{paket.kelas_jurusan}</td>
-                                  <td className="p-4 text-center">
-                                    <button onClick={() => { setSelectedPaket(paket); setSelectedSoalIds([]); setViewPaket('detail'); }} className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-1.5 rounded-full font-bold shadow-sm transition">Buat Soal ({jumlahSoal})</button>
-                                  </td>
-                                  <td className="p-4 text-center">
-                                    <button onClick={() => toggleStatusPaket(paket.id, paket.status_ujian)} className={`px-3 py-1 text-xs font-bold rounded ${paket.status_ujian === 'Aktif' ? 'bg-emerald-100 text-emerald-700' : 'bg-yellow-100 text-yellow-700'}`}>{paket.status_ujian}</button>
-                                  </td>
-                                  <td className="p-4 flex gap-2 justify-center">
-                                    <button onClick={() => hapusData('paket_ujian', paket.id)} className="bg-red-50 text-red-600 p-2 rounded hover:bg-red-100 transition"><Trash2 size={16}/></button>
-                                  </td>
-                                </tr>
-                              )
-                            })}
-                            {daftarPaket.length === 0 && <tr><td colSpan="6" className="p-8 text-center text-gray-500">Belum ada paket ujian yang dibuat.</td></tr>}
-                          </tbody>
-                        </table>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-sm border-collapse">
+                            <thead><tr className="bg-white border-b"><th className="p-4">#</th><th className="p-4">Mata Pelajaran</th><th className="p-4">Kelas/Jurusan</th><th className="p-4 text-center">Jumlah Soal</th><th className="p-4 text-center">Status</th><th className="p-4 text-center">Opsi</th></tr></thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {daftarPaket.map((paket, index) => {
+                                const jumlahSoal = daftarSoal.filter(s => s.paket_id === paket.id).length;
+                                return (
+                                  <tr key={paket.id} className="hover:bg-gray-50">
+                                    <td className="p-4 text-gray-500">{index + 1}</td>
+                                    <td className="p-4 font-bold text-gray-800">{paket.mata_pelajaran?.nama_mapel}</td>
+                                    <td className="p-4 font-medium text-gray-600">{paket.kelas_jurusan}</td>
+                                    <td className="p-4 text-center">
+                                      <button onClick={() => { setSelectedPaket(paket); setSelectedSoalIds([]); setViewPaket('detail'); }} className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-1.5 rounded-full font-bold shadow-sm transition">Buat Soal ({jumlahSoal})</button>
+                                    </td>
+                                    <td className="p-4 text-center">
+                                      <button onClick={() => toggleStatusPaket(paket.id, paket.status_ujian)} className={`px-3 py-1 text-xs font-bold rounded ${paket.status_ujian === 'Aktif' ? 'bg-emerald-100 text-emerald-700' : 'bg-yellow-100 text-yellow-700'}`}>{paket.status_ujian}</button>
+                                    </td>
+                                    <td className="p-4 flex gap-2 justify-center">
+                                      <button onClick={() => hapusData('paket_ujian', paket.id)} className="bg-red-50 text-red-600 p-2 rounded hover:bg-red-100 transition"><Trash2 size={16}/></button>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                              {daftarPaket.length === 0 && <tr><td colSpan="6" className="p-8 text-center text-gray-500">Belum ada paket ujian yang dibuat.</td></tr>}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     </>
                   )}
@@ -855,7 +970,7 @@ const DashboardView = ({ currentUser }) => {
                             </div>
 
                             <div>
-                              <label className="text-xs font-bold text-gray-500 block mb-1">GAMBAR (Opsional)</label>
+                              <label className="text-xs font-bold text-gray-500 block mb-1">GAMBAR (Otomatis Dikompres)</label>
                               <input type="file" accept="image/*" onChange={e => setSelectedImage(e.target.files[0])} className="w-full text-xs border p-1 rounded bg-gray-50" />
                             </div>
 
@@ -1063,7 +1178,7 @@ const DashboardView = ({ currentUser }) => {
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 mb-6">
                     <div>
                       <h3 className="font-bold text-xl text-gray-800 mb-4">Rekapitulasi Nilai Ujian</h3>
-                      <div className="flex gap-3">
+                      <div className="flex flex-wrap gap-3">
                         <div><label className="text-xs font-bold block mb-1">Filter Kelas</label><select className="border p-2 rounded text-sm w-40" value={filterKelasNilai} onChange={(e) => setFilterKelasNilai(e.target.value)}><option value="">Semua Kelas</option>{[...new Set(rekapNilai.map(item => item.kelas))].filter(Boolean).map(k => <option key={k} value={k}>{k}</option>)}</select></div>
                         <div><label className="text-xs font-bold block mb-1">Filter Mapel</label><select className="border p-2 rounded text-sm w-48" value={filterMapelNilai} onChange={(e) => setFilterMapelNilai(e.target.value)}><option value="">Semua Mapel</option>{[...new Set(rekapNilai.map(item => item.mapel))].filter(Boolean).map(m => <option key={m} value={m}>{m}</option>)}</select></div>
                       </div>
@@ -1095,20 +1210,25 @@ const DashboardView = ({ currentUser }) => {
                                 <button
                                   onClick={() => handleLihatDetailJawaban(s)}
                                   disabled={loadingDetail}
-                                  className="bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-blue-100 transition"
+                                  className="bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-blue-100 transition whitespace-nowrap"
                                 >
                                   <Eye size={13} className="mr-1" /> Detail Jawaban
                                 </button>
                                 <button
                                   onClick={async () => {
-                                    if(!window.confirm("RESET UJIAN? Semua jawaban dan nilai siswa ini akan dihapus permanen!")) return;
-                                    await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id);
+                                    if(!window.confirm(`RESET UJIAN ${s.nama} (${s.mapel})? Jawaban pada mapel ini akan dihapus permanen agar siswa bisa mengerjakan ulang.`)) return;
+                                    const soalIdsMapel = Object.keys(s.jawabanMap).map(Number);
+                                    if (soalIdsMapel.length > 0) {
+                                      await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id).in('soal_id', soalIdsMapel);
+                                    } else {
+                                      await supabase.from('jawaban_siswa').delete().eq('siswa_id', s.siswa_id);
+                                    }
                                     await supabase.from('log_pelanggaran').delete().eq('siswa_id', s.siswa_id);
                                     await supabase.from('aktivitas_ujian').delete().eq('siswa_id', s.siswa_id);
                                     alert("Ujian direset.");
                                     fetchData(true);
                                   }}
-                                  className="bg-red-100 text-red-700 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-red-200 transition"
+                                  className="bg-red-100 text-red-700 px-3 py-1.5 rounded font-bold text-xs flex items-center hover:bg-red-200 transition whitespace-nowrap"
                                 >
                                   <RefreshCcw size={12} className="mr-1"/> Reset
                                 </button>
@@ -1127,8 +1247,8 @@ const DashboardView = ({ currentUser }) => {
                 <div className="space-y-6">
                   
                   {/* 1. TABEL AKTIVITAS LIVE */}
-                  <div className="bg-white p-6 rounded-xl shadow-sm border border-blue-200 border-t-4 border-t-blue-500">
-                    <div className="flex justify-between items-center mb-6">
+                  <div className="bg-white p-4 md:p-6 rounded-xl shadow-sm border border-blue-200 border-t-4 border-t-blue-500">
+                    <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
                       <div>
                         <h3 className="font-bold text-xl text-blue-800 flex items-center"><Users size={24} className="mr-2"/> Status Live Peserta Ujian</h3>
                         <p className="text-sm mt-1 text-gray-500">Memonitor siswa yang sedang berada di dalam ruang ujian.</p>
@@ -1137,24 +1257,24 @@ const DashboardView = ({ currentUser }) => {
                     </div>
                     
                     <div className="overflow-x-auto border rounded-lg">
-                      <table className="w-full text-left text-sm border-collapse">
-                        <thead><tr className="bg-blue-50 text-blue-800 border-b border-blue-100"><th className="p-4">Ruangan / Mapel</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Waktu Mulai</th><th className="p-4">Status Saat Ini</th></tr></thead>
+                      <table className="w-full text-left text-xs md:text-sm border-collapse">
+                        <thead><tr className="bg-blue-50 text-blue-800 border-b border-blue-100"><th className="p-3">Ruangan / Mapel</th><th className="p-3">Nama Siswa</th><th className="p-3">Kelas</th><th className="p-3">Mulai</th><th className="p-3">Status</th></tr></thead>
                         <tbody className="divide-y divide-gray-100">
                           {aktivitasSiswa.length === 0 ? (
                             <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada siswa yang memulai ujian.</td></tr>
                           ) : (
                             aktivitasSiswa.map((akt) => (
                               <tr key={akt.id} className="hover:bg-blue-50/30">
-                                <td className="p-4">
+                                <td className="p-3">
                                   <p className="font-bold text-gray-800">{akt.sesi_ujian?.ruangan?.nama_ruangan || '-'}</p>
                                   <p className="text-xs text-blue-600 font-semibold">{akt.sesi_ujian?.paket_ujian?.mata_pelajaran?.nama_mapel || ''}</p>
                                 </td>
-                                <td className="p-4 font-bold">{akt.users?.nama_lengkap || '-'}</td>
-                                <td className="p-4">{akt.users?.kelas || '-'}</td>
-                                <td className="p-4 font-mono text-gray-500">{new Date(akt.waktu_mulai).toLocaleTimeString('id-ID')}</td>
-                                <td className="p-4">
-                                  <span className={`px-3 py-1 rounded-full font-bold text-xs flex items-center w-fit ${akt.status === 'Selesai Ujian' ? 'bg-gray-100 text-gray-600' : 'bg-emerald-100 text-emerald-700 animate-pulse'}`}>
-                                    {akt.status === 'Selesai Ujian' ? <CheckCircle size={12} className="mr-1"/> : <Eye size={12} className="mr-1"/>}
+                                <td className="p-3 font-bold">{akt.users?.nama_lengkap || '-'}</td>
+                                <td className="p-3">{akt.users?.kelas || '-'}</td>
+                                <td className="p-3 font-mono text-gray-500">{new Date(akt.waktu_mulai).toLocaleTimeString('id-ID')}</td>
+                                <td className="p-3">
+                                  <span className={`px-2.5 py-1 rounded-full font-bold text-xs inline-flex items-center ${akt.status === 'Selesai Ujian' ? 'bg-gray-100 text-gray-600' : 'bg-emerald-100 text-emerald-700 animate-pulse'}`}>
+                                    {akt.status === 'Selesai Ujian' ? <CheckCircle size={12} className="mr-1 shrink-0"/> : <Eye size={12} className="mr-1 shrink-0"/>}
                                     {akt.status}
                                   </span>
                                 </td>
@@ -1167,30 +1287,30 @@ const DashboardView = ({ currentUser }) => {
                   </div>
 
                   {/* 2. TABEL LOG PELANGGARAN */}
-                  <div className="bg-white p-6 rounded-xl shadow-sm border border-red-200 border-t-4 border-t-red-500">
-                    <div className="flex justify-between items-center mb-6">
+                  <div className="bg-white p-4 md:p-6 rounded-xl shadow-sm border border-red-200 border-t-4 border-t-red-500">
+                    <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
                       <div>
                         <h3 className="font-bold text-xl text-red-800 flex items-center"><Activity size={24} className="mr-2"/> Log Indikasi Kecurangan</h3>
-                        <p className="text-sm mt-1 text-gray-500">Mencatat siswa yang keluar dari aplikasi/tab saat ujian berlangsung.</p>
+                        <p className="text-sm mt-1 text-gray-500">Layar siswa dikunci tetap menyala otomatis (Wake Lock). Pelanggaran tercatat saat pindah tab, split-screen, atau menutup layar (maks. 3x otomatis dikumpulkan).</p>
                       </div>
                     </div>
                     <div className="overflow-x-auto border rounded-lg">
-                      <table className="w-full text-left text-sm border-collapse">
-                        <thead><tr className="bg-red-50 text-red-800 border-b border-red-100"><th className="p-4">Waktu Kejadian</th><th className="p-4">Ruangan / Mapel</th><th className="p-4">Nama Siswa</th><th className="p-4">Kelas</th><th className="p-4">Jenis Pelanggaran</th></tr></thead>
+                      <table className="w-full text-left text-xs md:text-sm border-collapse">
+                        <thead><tr className="bg-red-50 text-red-800 border-b border-red-100"><th className="p-3">Waktu</th><th className="p-3">Ruangan / Mapel</th><th className="p-3">Nama Siswa</th><th className="p-3">Kelas</th><th className="p-3">Detail Pelanggaran</th></tr></thead>
                         <tbody className="divide-y divide-gray-100">
                           {logPelanggaran.length === 0 ? (
                             <tr><td colSpan="5" className="p-8 text-center text-gray-500 font-bold">Belum ada catatan pelanggaran yang terdeteksi.</td></tr>
                           ) : (
                             logPelanggaran.map((log) => (
                               <tr key={log.id} className="hover:bg-red-50/30">
-                                <td className="p-4 font-mono text-gray-600">{new Date(log.waktu).toLocaleTimeString('id-ID')}</td>
-                                <td className="p-4">
+                                <td className="p-3 font-mono text-gray-600 whitespace-nowrap">{new Date(log.waktu).toLocaleTimeString('id-ID')}</td>
+                                <td className="p-3">
                                   <p className="font-bold">{log.sesi_ujian?.ruangan?.nama_ruangan || '-'}</p>
                                   <p className="text-xs text-red-600 font-semibold">{log.sesi_ujian?.paket_ujian?.mata_pelajaran?.nama_mapel || ''}</p>
                                 </td>
-                                <td className="p-4 font-bold">{log.users?.nama_lengkap || '-'}</td>
-                                <td className="p-4">{log.users?.kelas || '-'}</td>
-                                <td className="p-4"><span className="bg-red-100 text-red-700 px-2 py-1 rounded font-bold text-xs">{log.keterangan}</span></td>
+                                <td className="p-3 font-bold">{log.users?.nama_lengkap || '-'}</td>
+                                <td className="p-3 whitespace-nowrap">{log.users?.kelas || '-'}</td>
+                                <td className="p-3"><span className="bg-red-100 text-red-700 px-2.5 py-1 rounded font-bold text-xs inline-block leading-snug">{log.keterangan}</span></td>
                               </tr>
                             ))
                           )}
@@ -1326,9 +1446,11 @@ const DashboardView = ({ currentUser }) => {
 };
 
 // =========================================================================
-// --- TAMPILAN SOAL SISWA (WITH LOBBY, BIODATA, MOTIVASI, DYNAMIC RESULT) ---
+// --- TAMPILAN SOAL SISWA (ANTI-CHEAT + ANTI-CRASH + ANTI-DUPLICATE) ---
 // =========================================================================
 const StudentView = ({ currentUser, currentSesi }) => {
+  const MAKS_PELANGGARAN = 3;
+
   const [soalList, setSoalList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [jawabanSiswa, setJawabanSiswa] = useState({});
@@ -1337,7 +1459,8 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const [isSelesai, setIsSelesai] = useState(false);
   const [nilaiAkhir, setNilaiAkhir] = useState(0);
   const [showWarning, setShowWarning] = useState(false);
-  const [debugInfo, setDebugInfo] = useState({ idPaket: null, totalDiDB: 0, totalPublish: 0 });
+  const [warningDetail, setWarningDetail] = useState({ ke: 0, alasan: '', durasi: 0, dikumpulkanPaksa: false });
+  const [jumlahPelanggaran, setJumlahPelanggaran] = useState(0);
   
   const [examMulai, setExamMulai] = useState(false);
   const [paketInfo, setPaketInfo] = useState(null);
@@ -1347,38 +1470,208 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
   const examKey = `exam_recovery_${currentUser.id}_${currentSesi.id}_${currentSesi.paket_id || 'default'}`;
 
+  const jawabanRef = useRef(jawabanSiswa);
+  const soalListRef = useRef(soalList);
+  const strikesRef = useRef(0);
+  const lastViolationAtRef = useRef(0);
+  const leaveStartRef = useRef(null);
+  const activeLogIdRef = useRef(null);
+  const wakeLockRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const isSubmittingRef = useRef(false);
+
+  useEffect(() => { jawabanRef.current = jawabanSiswa; }, [jawabanSiswa]);
+  useEffect(() => { soalListRef.current = soalList; }, [soalList]);
+
+  const bunyikanAlarm = () => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') ctx.resume();
+
+      [0, 0.25, 0.5].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(920, ctx.currentTime + delay);
+        gain.gain.setValueAtTime(0.4, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + delay + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.18);
+      });
+    } catch (e) {
+      console.error("Audio alarm tidak didukung:", e);
+    }
+  };
+
   useEffect(() => {
-    const handleVisibilityChange = async () => { 
-      if (document.hidden && !isSelesai && examMulai) { 
-        setShowWarning(true); 
-        const { error } = await supabase.from('log_pelanggaran').insert({ siswa_id: currentUser.id, sesi_ujian_id: currentSesi.id, waktu: new Date().toISOString(), keterangan: 'Pindah Tab / Keluar Layar Ujian' });
-        if (error) console.error("Gagal simpan log:", error.message);
-      } 
+    const aktifkanWakeLock = async () => {
+      try {
+        if ('wakeLock' in navigator && examMulai && !isSelesai && document.visibilityState === 'visible') {
+          wakeLockRef.current = await navigator.wakeLock.request('screen');
+        }
+      } catch (err) {
+        console.warn("WakeLock gagal diaktifkan:", err.message);
+      }
     };
+
+    if (examMulai && !isSelesai) {
+      aktifkanWakeLock();
+      document.addEventListener('visibilitychange', aktifkanWakeLock);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', aktifkanWakeLock);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [examMulai, isSelesai]);
+
+  const catatPelanggaran = async (jenisAktivitas) => {
+    if (isSelesai || !examMulai || isSubmittingRef.current) return;
+
+    const now = Date.now();
+    if (now - lastViolationAtRef.current < 2000) return;
+    lastViolationAtRef.current = now;
+
+    const nextStrike = strikesRef.current + 1;
+    strikesRef.current = nextStrike;
+    setJumlahPelanggaran(nextStrike);
+    localStorage.setItem(`${examKey}_strikes`, String(nextStrike));
+
+    const akanAutoSubmit = nextStrike >= MAKS_PELANGGARAN;
+    setWarningDetail({
+      ke: nextStrike,
+      alasan: jenisAktivitas,
+      durasi: 0,
+      dikumpulkanPaksa: akanAutoSubmit
+    });
+    setShowWarning(true);
+    bunyikanAlarm();
+
+    const { data: insertedLog, error } = await supabase
+      .from('log_pelanggaran')
+      .insert({
+        siswa_id: currentUser.id,
+        sesi_ujian_id: currentSesi.id,
+        waktu: new Date().toISOString(),
+        keterangan: `${jenisAktivitas} (Pelanggaran ${nextStrike}/${MAKS_PELANGGARAN})`
+      })
+      .select('id')
+      .single();
+
+    if (!error && insertedLog) {
+      activeLogIdRef.current = insertedLog.id;
+    }
+
+    if (akanAutoSubmit) {
+      await handleKirimJawaban(true, true);
+    }
+  };
+
+  useEffect(() => {
+    if (!examMulai || isSelesai) return;
+
+    const handleVisibilityChange = async () => {
+      if (document.hidden) {
+        leaveStartRef.current = Date.now();
+        await catatPelanggaran('Pindah Tab / Keluar Aplikasi / Layar Ditutup');
+      } else if (leaveStartRef.current) {
+        const durasiDetik = Math.max(1, Math.round((Date.now() - leaveStartRef.current) / 1000));
+        leaveStartRef.current = null;
+        bunyikanAlarm();
+        setWarningDetail(prev => ({ ...prev, durasi: durasiDetik }));
+
+        if (activeLogIdRef.current) {
+          const strikeSaatIni = strikesRef.current;
+          await supabase
+            .from('log_pelanggaran')
+            .update({
+              keterangan: `Keluar Layar ${durasiDetik} detik (Pelanggaran ${strikeSaatIni}/${MAKS_PELANGGARAN})`
+            })
+            .eq('id', activeLogIdRef.current);
+          activeLogIdRef.current = null;
+        }
+      }
+    };
+
+    const handleWindowBlur = async () => {
+      if (!document.hidden) {
+        await catatPelanggaran('Membuka Floating Window / Split-Screen');
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleWindowBlur);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleWindowBlur);
+    };
   }, [isSelesai, examMulai, currentUser.id, currentSesi.id]);
 
   useEffect(() => {
     const initExam = async () => {
-      setDebugInfo(prev => ({ ...prev, idPaket: currentSesi.paket_id }));
-      
       if (currentSesi.paket_id) {
          const { data: dPaket } = await supabase.from('paket_ujian').select('kelas_jurusan, mata_pelajaran(nama_mapel)').eq('id', currentSesi.paket_id).single();
          if (dPaket) setPaketInfo(dPaket);
       }
 
-      const savedData = JSON.parse(localStorage.getItem(examKey));
+      const savedStrikes = Number(localStorage.getItem(`${examKey}_strikes`) || 0);
+      strikesRef.current = savedStrikes;
+      setJumlahPelanggaran(savedStrikes);
+
+      let savedData = null;
+      try {
+        savedData = JSON.parse(localStorage.getItem(examKey));
+      } catch (e) {
+        localStorage.removeItem(examKey);
+      }
+
       const { data } = await supabase.from('soal').select('*').eq('paket_id', currentSesi.paket_id).limit(1000);
       
       if (data) {
         const publishedSoal = data.filter(s => s.status?.toLowerCase() === 'publish');
-        setDebugInfo({ idPaket: currentSesi.paket_id, totalDiDB: data.length, totalPublish: publishedSoal.length });
 
         if (publishedSoal.length > 0) {
+          // Cek apakah siswa sudah pernah mengumpulkan jawaban untuk paket ujian ini
+          const publishedIds = publishedSoal.map(s => s.id);
+          const { data: existingAnswers } = await supabase
+            .from('jawaban_siswa')
+            .select('id, soal_id, jawaban_dipilih')
+            .eq('siswa_id', currentUser.id)
+            .in('soal_id', publishedIds)
+            .order('id', { ascending: true });
+
+          if (existingAnswers && existingAnswers.length > 0) {
+            const uniqueAns = {};
+            existingAnswers.forEach(a => { uniqueAns[a.soal_id] = a.jawaban_dipilih; });
+            let skorSudahAda = 0;
+            publishedSoal.forEach(s => {
+              if (uniqueAns[s.id] === s.kunci_jawaban) {
+                skorSudahAda += Number(s.bobot_nilai || 0);
+              }
+            });
+            setNilaiAkhir(Math.round(skorSudahAda * 100) / 100);
+            setIsSelesai(true);
+            setLoading(false);
+            return;
+          }
+
           let processedSoal = [];
-          if (savedData && savedData.shuffledSoal && savedData.shuffledSoal.length > 0) {
-             processedSoal = savedData.shuffledSoal;
+          if (savedData && Array.isArray(savedData.shuffledSoal) && savedData.shuffledSoal.length > 0) {
+             processedSoal = savedData.shuffledSoal.map(item => ({
+               ...item,
+               shuffledOptions: Array.isArray(item?.shuffledOptions) && item.shuffledOptions.length === 5
+                 ? item.shuffledOptions
+                 : ['A', 'B', 'C', 'D', 'E']
+             }));
              setJawabanSiswa(savedData.jawabanSiswa || {});
              setRaguRagu(savedData.raguRagu || {});
           } else {
@@ -1409,7 +1702,11 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
   useEffect(() => {
     if (soalList.length > 0 && examMulai && !isSelesai) {
-       localStorage.setItem(examKey, JSON.stringify({ jawabanSiswa, raguRagu, shuffledSoal: soalList }));
+       try {
+         localStorage.setItem(examKey, JSON.stringify({ jawabanSiswa, raguRagu, shuffledSoal: soalList }));
+       } catch (e) {
+         console.warn("Penyimpanan lokal penuh:", e);
+       }
     }
   }, [jawabanSiswa, raguRagu, soalList, isSelesai, examMulai]);
 
@@ -1421,7 +1718,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
       if (distance <= 0) {
         clearInterval(interval);
         setTimeLeft(0);
-        handleKirimJawaban(true);
+        handleKirimJawaban(true, false);
       } else {
         setTimeLeft(Math.floor(distance / 1000));
       }
@@ -1444,8 +1741,18 @@ const StudentView = ({ currentUser, currentSesi }) => {
      if (soalList.length === 0) {
         alert("Soal belum tersedia/belum dipublish oleh Guru!"); return;
      }
-     if (!window.confirm("Waktu ujian akan mulai berjalan. Anda sudah siap?")) return;
+     if (!window.confirm("PERHATIAN TATA TERTIB UJIAN:\n\n1. Layar HP dikunci tetap menyala otomatis selama ujian.\n2. Dilarang keluar aplikasi, pindah tab, split-screen, atau menekan tombol power.\n3. Pelanggaran ke-3 akan OTOMATIS MENGUMPULKAN ujian Anda!\n\nSudah siap memulai ujian?")) return;
      
+     try {
+       const AudioCtx = window.AudioContext || window.webkitAudioContext;
+       if (AudioCtx && !audioCtxRef.current) {
+         audioCtxRef.current = new AudioCtx();
+       }
+       if (audioCtxRef.current?.state === 'suspended') {
+         await audioCtxRef.current.resume();
+       }
+     } catch (e) {}
+
      const durasiMenit = Math.max(1, Number(currentSesi.durasi_menit) || 90);
      const newEndTime = Date.now() + (durasiMenit * 60000);
      localStorage.setItem(`${examKey}_endTime`, String(newEndTime));
@@ -1481,12 +1788,17 @@ const StudentView = ({ currentUser, currentSesi }) => {
   const handlePilihJawaban = (soalId, originalOptionLetter) => setJawabanSiswa({ ...jawabanSiswa, [soalId]: originalOptionLetter });
   const handleToggleRagu = (soalId) => setRaguRagu({ ...raguRagu, [soalId]: !raguRagu[soalId] });
 
-  const handleKirimJawaban = async (isAutoSubmit = false) => {
+  const handleKirimJawaban = async (isAutoSubmit = false, karenaPelanggaran = false) => {
+    if (isSubmittingRef.current) return;
+
+    const currentSoalList = soalListRef.current;
+    const currentJawaban = jawabanRef.current;
+
     if (!isAutoSubmit) {
-       if (soalList.some(soal => raguRagu[soal.id])) { alert("Hilangkan tanda ragu-ragu terlebih dahulu!"); return; }
+       if (currentSoalList.some(soal => raguRagu[soal.id])) { alert("Hilangkan tanda ragu-ragu terlebih dahulu!"); return; }
        
-       const dijawab = Object.keys(jawabanSiswa).length;
-       const total = soalList.length;
+       const dijawab = Object.keys(currentJawaban).length;
+       const total = currentSoalList.length;
        
        if (dijawab < total) {
            if (!window.confirm(`PERHATIAN!\n\nAda ${total - dijawab} soal yang BELUM dijawab. Soal yang kosong akan otomatis bernilai 0.\n\nApakah Anda benar-benar yakin ingin mengumpulkan jawaban sekarang?`)) return;
@@ -1495,19 +1807,39 @@ const StudentView = ({ currentUser, currentSesi }) => {
        }
     }
 
+    isSubmittingRef.current = true;
+
     let totalNilai = 0;
-    soalList.forEach(soal => { if (jawabanSiswa[soal.id] === soal.kunci_jawaban) { totalNilai += Number(soal.bobot_nilai || 0); } });
+    currentSoalList.forEach(soal => { if (currentJawaban[soal.id] === soal.kunci_jawaban) { totalNilai += Number(soal.bobot_nilai || 0); } });
     const nilaiBulat = Math.round(totalNilai * 100) / 100;
     setNilaiAkhir(nilaiBulat);
 
-    const dataUntukDisimpan = Object.keys(jawabanSiswa).map(soalId => ({ siswa_id: currentUser.id, sesi_ujian_id: currentSesi.id, soal_id: parseInt(soalId), jawaban_dipilih: jawabanSiswa[soalId] }));
+    // Hapus data lama untuk soal paket ini sebelum insert agar tidak pernah duplikat
+    const soalIdsPaket = currentSoalList.map(s => s.id);
+    if (soalIdsPaket.length > 0) {
+      await supabase
+        .from('jawaban_siswa')
+        .delete()
+        .eq('siswa_id', currentUser.id)
+        .in('soal_id', soalIdsPaket);
+    }
+
+    const dataUntukDisimpan = Object.keys(currentJawaban).map(soalId => ({ siswa_id: currentUser.id, sesi_ujian_id: currentSesi.id, soal_id: parseInt(soalId), jawaban_dipilih: currentJawaban[soalId] }));
     if (dataUntukDisimpan.length > 0) {
       await supabase.from('jawaban_siswa').insert(dataUntukDisimpan);
     }
 
-    await supabase.from('aktivitas_ujian').update({ status: 'Selesai Ujian' }).eq('siswa_id', currentUser.id).eq('sesi_ujian_id', currentSesi.id);
+    await supabase
+      .from('aktivitas_ujian')
+      .update({ status: karenaPelanggaran ? 'Diskualifikasi / Auto-Submit (3x Pelanggaran)' : 'Selesai Ujian' })
+      .eq('siswa_id', currentUser.id)
+      .eq('sesi_ujian_id', currentSesi.id);
     
-    localStorage.removeItem(examKey); localStorage.removeItem(`${examKey}_endTime`); setIsSelesai(true);
+    localStorage.removeItem(examKey);
+    localStorage.removeItem(`${examKey}_endTime`);
+    localStorage.removeItem(`${examKey}_strikes`);
+    setShowWarning(false);
+    setIsSelesai(true);
   };
 
   if (loading) return <div className="p-10 text-center font-bold text-emerald-600">Mempersiapkan Lingkungan Ujian...</div>;
@@ -1519,7 +1851,13 @@ const StudentView = ({ currentUser, currentSesi }) => {
     let colorClass = "text-orange-500";
     let bgClass = "bg-orange-50 border-orange-200";
 
-    if (nilaiAkhir >= 85) { 
+    if (warningDetail.dikumpulkanPaksa) {
+        EmoticonIcon = ShieldAlert;
+        message = "Ujian Dihentikan Sistem!";
+        subMessage = `Anda telah melampaui batas maksimal ${MAKS_PELANGGARAN}x pelanggaran keluar layar. Jawaban terakhir Anda otomatis dikumpulkan.`;
+        colorClass = "text-red-600";
+        bgClass = "bg-red-50 border-red-200";
+    } else if (nilaiAkhir >= 85) { 
         EmoticonIcon = Award; 
         message = "Luar Biasa!"; 
         subMessage = "Pertahankan prestasimu yang gemilang ini. Kamu telah menguasai materi dengan sangat baik!";
@@ -1535,7 +1873,7 @@ const StudentView = ({ currentUser, currentSesi }) => {
 
     return (
       <div className="max-w-2xl mx-auto mt-10 p-6 pb-24">
-        <div className={`bg-white rounded-2xl shadow-xl overflow-hidden border-t-8 ${nilaiAkhir >= 85 ? 'border-blue-500' : nilaiAkhir >= 70 ? 'border-emerald-500' : 'border-orange-500'}`}>
+        <div className={`bg-white rounded-2xl shadow-xl overflow-hidden border-t-8 ${warningDetail.dikumpulkanPaksa ? 'border-red-600' : (nilaiAkhir >= 85 ? 'border-blue-500' : nilaiAkhir >= 70 ? 'border-emerald-500' : 'border-orange-500')}`}>
            <div className="p-8 text-center border-b border-gray-100">
                <EmoticonIcon className={`w-24 h-24 mx-auto mb-4 ${colorClass} animate-bounce`} />
                <h2 className={`text-3xl font-black mb-2 ${colorClass}`}>{message}</h2>
@@ -1581,13 +1919,16 @@ const StudentView = ({ currentUser, currentSesi }) => {
                   <span className="bg-blue-800 px-3 py-1 rounded-full text-xs font-bold">{currentUser.kelas}</span>
               </div>
               <div className="p-8 md:w-2/3 flex flex-col justify-center">
-                  <h2 className="text-2xl font-black text-gray-800 mb-4 flex items-center"><Info className="mr-2 text-blue-500"/> Persiapan Ujian</h2>
-                  <p className="text-gray-600 mb-4 leading-relaxed">
-                     Silakan baca doa terlebih dahulu sebelum memulai ujian. Pastikan koneksi internet Anda stabil dan perangkat dalam kondisi baterai yang cukup.
+                  <h2 className="text-2xl font-black text-gray-800 mb-4 flex items-center"><Info className="mr-2 text-blue-500"/> Persiapan & Aturan Anti-Curang</h2>
+                  <p className="text-gray-600 mb-3 leading-relaxed">
+                     Sistem mengaktifkan mode <strong>Layar Tetap Menyala Otomatis</strong> sehingga layar perangkat Anda tidak akan mati sendiri selama ujian berlangsung.
                   </p>
-                  <p className="text-gray-600 leading-relaxed mb-6">
-                     Fokuslah pada pertanyaan dan kerjakan dengan jujur. Jangan meninggalkan layar ujian, atau sistem akan mencatat aktivitas Anda sebagai pelanggaran.
-                  </p>
+                  <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-5 text-sm text-red-800 space-y-1">
+                     <p className="font-bold">Peringatan Keras Sistem Pengawas:</p>
+                     <p>• Dilarang keluar aplikasi, pindah tab, split-screen, atau mengunci layar.</p>
+                     <p>• Pelanggaran otomatis membunyikan alarm dan mengirim laporan ke Pengawas.</p>
+                     <p>• <strong>Batas maksimal {MAKS_PELANGGARAN}x pelanggaran: ujian otomatis dihentikan & dikumpulkan!</strong></p>
+                  </div>
                   <p className="font-bold text-blue-600 text-lg">Selamat mengerjakan dan semoga sukses!</p>
               </div>
            </div>
@@ -1623,70 +1964,129 @@ const StudentView = ({ currentUser, currentSesi }) => {
      );
   }
 
-  const soalAktif = soalList[currentIndex];
+  const safeIndex = soalList.length > 0 ? Math.min(Math.max(0, currentIndex), soalList.length - 1) : 0;
+  const soalAktif = soalList[safeIndex];
+  const opsiUrutan = Array.isArray(soalAktif?.shuffledOptions) && soalAktif.shuffledOptions.length === 5
+    ? soalAktif.shuffledOptions
+    : ['A', 'B', 'C', 'D', 'E'];
 
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-6 pb-24 relative">
-      {showWarning && (
-        <div className="fixed inset-0 bg-red-900 bg-opacity-95 z-50 flex flex-col items-center justify-center p-6 text-center"><AlertTriangle className="w-32 h-32 text-yellow-400 mb-6 animate-pulse" /><h1 className="text-4xl font-bold text-white mb-4">PERINGATAN KECURANGAN!</h1><p className="text-white mb-8">Aktivitas keluar layar telah dilaporkan ke Pengawas.</p><button onClick={() => setShowWarning(false)} className="bg-white text-red-900 font-bold py-3 px-8 rounded-lg">Kembali Ujian</button></div>
-      )}
-
-      <div className="bg-white p-4 rounded-lg shadow border border-gray-200 mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
-          <div><h2 className="text-xl font-bold text-gray-800">{paketInfo?.mata_pelajaran?.nama_mapel}</h2><p className="text-sm text-gray-600">Peserta: <span className="font-bold text-blue-600">{currentUser?.nama_lengkap}</span></p></div>
-          <div className="flex items-center gap-3">
-             <div className="bg-red-50 text-red-700 px-4 py-2 rounded-lg font-mono font-bold flex items-center border border-red-200"><Timer size={18} className="mr-2 animate-pulse" /> {formatTime(timeLeft)}</div>
-             <div className="bg-gray-800 text-white px-4 py-2 rounded-lg font-mono font-bold text-sm">Terjawab: {Object.keys(jawabanSiswa).length} / {soalList.length}</div>
+    <ExamErrorBoundary
+      onRecover={() => setCurrentIndex(0)}
+      onForceSubmit={() => handleKirimJawaban(true, false)}
+    >
+      <div className="max-w-6xl mx-auto p-4 md:p-6 pb-24 relative">
+        {showWarning && (
+          <div className="fixed inset-0 bg-red-950/95 z-50 flex flex-col items-center justify-center p-6 text-center">
+            <AlertTriangle className="w-28 h-28 text-yellow-400 mb-4 animate-bounce" />
+            <span className="bg-yellow-400 text-red-950 font-black px-4 py-1 rounded-full text-sm mb-3 uppercase tracking-wider">
+              PELANGGARAN KE-{warningDetail.ke} DARI {MAKS_PELANGGARAN}
+            </span>
+            <h1 className="text-3xl md:text-4xl font-black text-white mb-3">TERDETEKSI KELUAR LAYAR UJIAN!</h1>
+            <p className="text-red-200 max-w-md mb-2 text-sm">
+              Aktivitas: <strong>{warningDetail.alasan}</strong>
+              {warningDetail.durasi > 0 && ` (selama ${warningDetail.durasi} detik)`}
+            </p>
+            <p className="text-yellow-300 font-bold max-w-md mb-8 text-sm">
+              {warningDetail.ke >= MAKS_PELANGGARAN - 1
+                ? "PERINGATAN TERAKHIR! Jika keluar layar 1 kali lagi, ujian Anda otomatis dikumpulkan sekarang juga!"
+                : `Sisa toleransi Anda tinggal ${MAKS_PELANGGARAN - warningDetail.ke} kali lagi sebelum ujian dikumpulkan paksa.`}
+            </p>
+            <button
+              onClick={() => setShowWarning(false)}
+              className="bg-white text-red-900 font-black py-3.5 px-8 rounded-xl shadow-lg hover:bg-gray-100 transition"
+            >
+              Saya Mengerti & Kembali Ujian
+            </button>
           </div>
-      </div>
+        )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        <div className="lg:col-span-3 flex flex-col justify-between bg-white shadow rounded-xl border border-gray-200 min-h-[450px]">
-          <div className="p-6 flex flex-col">
-            <div className="bg-emerald-50 text-emerald-800 font-bold px-4 py-2 rounded mb-5 text-sm w-fit">SOAL NOMOR {currentIndex + 1}</div>
-            {soalAktif?.gambar_url && <div className="mb-5 p-2 border border-gray-200 rounded-xl bg-white w-fit max-w-full shadow-sm"><img src={soalAktif.gambar_url} alt="Gambar Soal" className="max-h-80 w-auto object-contain rounded-lg" /></div>}
-            <p className="text-lg font-medium text-gray-900 mb-6 whitespace-pre-line text-left">{soalAktif?.teks_pertanyaan}</p>
-            
-            <div className="space-y-3">
-              {['A', 'B', 'C', 'D', 'E'].map((displayLabel, index) => {
-                const originalOptionLetter = soalAktif.shuffledOptions[index]; 
-                const optionText = soalAktif[`opsi_${originalOptionLetter.toLowerCase()}`]; 
-                const isSelected = jawabanSiswa[soalAktif.id] === originalOptionLetter;
-                return (
-                  <label key={displayLabel} className={`flex items-center p-4 border rounded-xl cursor-pointer transition ${isSelected ? 'bg-emerald-50 border-emerald-500 ring-2' : 'hover:bg-gray-50'}`}>
-                    <input type="radio" name={`soal-${soalAktif.id}`} value={originalOptionLetter} checked={isSelected} className="w-4 h-4 text-emerald-600" onChange={() => handlePilihJawaban(soalAktif.id, originalOptionLetter)} />
-                    <span className="ml-3 font-bold mr-2 text-gray-700">{displayLabel}.</span><span className="text-gray-900">{optionText}</span>
-                  </label>
-                )
-              })}
+        <div className="bg-white p-4 rounded-lg shadow border border-gray-200 mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
+            <div><h2 className="text-xl font-bold text-gray-800">{paketInfo?.mata_pelajaran?.nama_mapel}</h2><p className="text-sm text-gray-600">Peserta: <span className="font-bold text-blue-600">{currentUser?.nama_lengkap}</span></p></div>
+            <div className="flex flex-wrap items-center gap-2.5">
+               <div className={`px-3.5 py-2 rounded-lg font-bold text-xs flex items-center border ${jumlahPelanggaran > 0 ? 'bg-red-100 text-red-800 border-red-300' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
+                 <ShieldAlert size={15} className="mr-1.5" /> Pelanggaran: {jumlahPelanggaran}/{MAKS_PELANGGARAN}
+               </div>
+               <div className="bg-red-50 text-red-700 px-4 py-2 rounded-lg font-mono font-bold flex items-center border border-red-200"><Timer size={18} className="mr-2 animate-pulse" /> {formatTime(timeLeft)}</div>
+               <div className="bg-gray-800 text-white px-4 py-2 rounded-lg font-mono font-bold text-sm">Terjawab: {Object.keys(jawabanSiswa).length} / {soalList.length}</div>
             </div>
-          </div>
-          <div className="bg-gray-50 p-4 border-t flex flex-wrap justify-between items-center gap-2">
-            <button disabled={currentIndex === 0} onClick={() => setCurrentIndex(prev => prev - 1)} className="bg-white border px-4 py-2.5 rounded-lg font-semibold text-sm flex items-center hover:bg-gray-100 disabled:opacity-40"><ChevronLeft size={16} className="mr-1" /> Sebelumnya</button>
-            <button onClick={() => handleToggleRagu(soalAktif.id)} className={`px-5 py-2.5 rounded-lg font-bold text-sm flex items-center border transition ${raguRagu[soalAktif?.id] ? 'bg-yellow-500 text-white' : 'bg-yellow-100 text-yellow-800'}`}>Ragu-Ragu</button>
-            {currentIndex < soalList.length - 1 ? (
-              <button onClick={() => setCurrentIndex(prev => prev + 1)} className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-semibold text-sm flex items-center hover:bg-emerald-700">Berikutnya <ChevronRight size={16} className="ml-1" /></button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+          <div className="lg:col-span-3 flex flex-col justify-between bg-white shadow rounded-xl border border-gray-200 min-h-[450px]">
+            {soalAktif ? (
+              <div className="p-6 flex flex-col">
+                <div className="bg-emerald-50 text-emerald-800 font-bold px-4 py-2 rounded mb-5 text-sm w-fit">SOAL NOMOR {safeIndex + 1}</div>
+                {soalAktif.gambar_url && (
+                  <div className="mb-5 p-2 border border-gray-200 rounded-xl bg-white w-fit max-w-full shadow-sm">
+                    <img
+                      src={soalAktif.gambar_url}
+                      alt="Gambar Soal"
+                      loading="lazy"
+                      decoding="async"
+                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      className="max-h-72 w-auto object-contain rounded-lg"
+                    />
+                  </div>
+                )}
+                <p className="text-lg font-medium text-gray-900 mb-6 whitespace-pre-line text-left">{String(soalAktif.teks_pertanyaan || '')}</p>
+                
+                <div className="space-y-3">
+                  {['A', 'B', 'C', 'D', 'E'].map((displayLabel, index) => {
+                    const originalOptionLetter = opsiUrutan[index] || displayLabel; 
+                    const rawOptionText = soalAktif[`opsi_${originalOptionLetter.toLowerCase()}`];
+                    const optionText = rawOptionText !== null && rawOptionText !== undefined ? String(rawOptionText) : '';
+                    const isSelected = jawabanSiswa[soalAktif.id] === originalOptionLetter;
+                    return (
+                      <label key={displayLabel} className={`flex items-center p-4 border rounded-xl cursor-pointer transition ${isSelected ? 'bg-emerald-50 border-emerald-500 ring-2' : 'hover:bg-gray-50'}`}>
+                        <input type="radio" name={`soal-${soalAktif.id}`} value={originalOptionLetter} checked={isSelected} className="w-4 h-4 text-emerald-600" onChange={() => handlePilihJawaban(soalAktif.id, originalOptionLetter)} />
+                        <span className="ml-3 font-bold mr-2 text-gray-700">{displayLabel}.</span><span className="text-gray-900">{optionText}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             ) : (
-              <button onClick={() => handleKirimJawaban(false)} className="bg-blue-600 text-white px-6 py-2.5 rounded-lg font-bold text-sm hover:bg-blue-700 shadow-md">Selesai Ujian</button>
+              <div className="p-8 text-center text-gray-500 font-bold">Butir soal tidak ditemukan.</div>
             )}
-          </div>
-        </div>
-        
-        <div className="bg-white shadow rounded-xl border border-gray-200 p-5 flex flex-col justify-between min-h-[300px]">
-          <div>
-            <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4 flex items-center"><HelpCircle size={16} className="mr-2" /> Peta Navigasi</h3>
-            <div className="grid grid-cols-5 gap-2">
-              {soalList.map((soal, index) => {
-                let btnClass = "bg-gray-100 text-gray-700 hover:bg-gray-200";
-                if (raguRagu[soal.id]) btnClass = "bg-yellow-500 text-white";
-                else if (jawabanSiswa[soal.id]) btnClass = "bg-emerald-600 text-white";
-                const isActive = currentIndex === index ? 'ring-4 ring-emerald-500/30 border-emerald-500 font-black' : '';
-                return <button key={soal.id} onClick={() => setCurrentIndex(index)} className={`h-11 border rounded-lg text-sm font-bold flex items-center justify-center transition-all ${btnClass} ${isActive}`}>{index + 1}</button>;
-              })}
+
+            <div className="bg-gray-50 p-4 border-t flex flex-wrap justify-between items-center gap-2">
+              <button disabled={safeIndex === 0} onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))} className="bg-white border px-4 py-2.5 rounded-lg font-semibold text-sm flex items-center hover:bg-gray-100 disabled:opacity-40"><ChevronLeft size={16} className="mr-1" /> Sebelumnya</button>
+              {soalAktif && (
+                <button onClick={() => handleToggleRagu(soalAktif.id)} className={`px-5 py-2.5 rounded-lg font-bold text-sm flex items-center border transition ${raguRagu[soalAktif.id] ? 'bg-yellow-500 text-white' : 'bg-yellow-100 text-yellow-800'}`}>Ragu-Ragu</button>
+              )}
+              {safeIndex < soalList.length - 1 ? (
+                <button onClick={() => setCurrentIndex(prev => Math.min(soalList.length - 1, prev + 1))} className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-semibold text-sm flex items-center hover:bg-emerald-700">Berikutnya <ChevronRight size={16} className="ml-1" /></button>
+              ) : (
+                <button onClick={() => handleKirimJawaban(false, false)} className="bg-blue-600 text-white px-6 py-2.5 rounded-lg font-bold text-sm hover:bg-blue-700 shadow-md">Selesai Ujian</button>
+              )}
             </div>
+          </div>
+          
+          <div className="bg-white shadow rounded-xl border border-gray-200 p-5 flex flex-col justify-between min-h-[300px] gap-5">
+            <div>
+              <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4 flex items-center"><HelpCircle size={16} className="mr-2" /> Peta Navigasi</h3>
+              <div className="grid grid-cols-5 gap-2">
+                {soalList.map((soal, index) => {
+                  let btnClass = "bg-gray-100 text-gray-700 hover:bg-gray-200";
+                  if (raguRagu[soal.id]) btnClass = "bg-yellow-500 text-white";
+                  else if (jawabanSiswa[soal.id]) btnClass = "bg-emerald-600 text-white";
+                  const isActive = safeIndex === index ? 'ring-4 ring-emerald-500/30 border-emerald-500 font-black' : '';
+                  return <button key={soal.id} onClick={() => setCurrentIndex(index)} className={`h-11 border rounded-lg text-sm font-bold flex items-center justify-center transition-all ${btnClass} ${isActive}`}>{index + 1}</button>;
+                })}
+              </div>
+            </div>
+
+            <button
+              onClick={() => handleKirimJawaban(false, false)}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl text-sm shadow-sm transition"
+            >
+              Selesai & Kumpulkan Ujian
+            </button>
           </div>
         </div>
       </div>
-    </div>
+    </ExamErrorBoundary>
   );
 };
 
